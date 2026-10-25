@@ -2,7 +2,7 @@
 
 ## Short answer
 
-For the app described in [REBUILD.md](./REBUILD.md), you do not need an EC2 or Azure server, and you do not need Docker. It is an Expo / React Native app that talks directly to Supabase; there is no separate app backend to deploy.
+For this app, you do not need an EC2 or Azure server, and you do not need Docker. It is an Expo / React Native app that talks directly to Supabase; there is no separate app backend to deploy.
 
 - **Android app:** Build an installable Android package with Expo Application Services (EAS), or build it locally.
 - **Database and authentication:** Supabase.
@@ -43,19 +43,20 @@ Start with **EAS for the Android build + Supabase Free**, and skip EC2, Azure VM
 
 ## Step-by-step: build and distribute Android and iOS apps
 
-These steps assume the Expo app is at the repository root, as described in [REBUILD.md](./REBUILD.md). EAS builds the installable app binaries in the cloud; there is no app server to deploy.
+The Expo app is at the repository root. EAS builds the installable app binaries in the cloud; there is no app server to deploy.
 
 ### 1. Prepare the app
 
-1. Finish the app setup and local checks in [REBUILD.md](./REBUILD.md). From a terminal, enter the repository:
+1. Finish the setup in [HOW_TO_RUN_AND_SETUP_SUPABASE.md](./HOW_TO_RUN_AND_SETUP_SUPABASE.md). Then, from the repository root, run the checks:
 
    ```sh
    npm install
    npx tsc --noEmit
+   npx expo lint
    npx expo-doctor
    ```
 
-2. In `app.json`, set permanent, globally unique identifiers before your first release:
+2. `app.json` currently uses the placeholder identifier `com.yourstudio.dlegacy` for both platforms:
 
    ```json
    {
@@ -70,27 +71,33 @@ These steps assume the Expo app is at the repository root, as described in [REBU
    }
    ```
 
-   Merge these fields into the existing `ios` and `android` sections; do not replace their icons or other settings. Choose an identifier you control. Once distributed, changing it creates a different app.
+   Before your first release, replace it with a permanent, globally unique identifier you control, such as one based on a domain you own. Change only these two values; keep the icons and other settings. Once the app is distributed, changing the identifier creates a different app.
 
 3. The local `.env.local` file is not automatically available to cloud builds. Create `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in the Expo project’s **Environment variables** settings for both the `preview` and `production` environments. Use the Supabase project URL and publishable key. These values are included in the client app, so never put a Supabase secret or service-role key in them. See [Expo environment variables](https://docs.expo.dev/eas/environment-variables/).
 
 ### 2. Configure EAS Build
 
-1. Create or log in to a free Expo account at [expo.dev](https://expo.dev/).
-2. From the repository root, configure the project and link it to EAS:
+1. The project is already linked to EAS: `app.json` has `extra.eas.projectId` and the owner `dhanabhuvaneshwarivs-team`. Log in with an account that belongs to that Expo team:
 
    ```sh
    npx eas-cli@latest login
-   npx eas-cli@latest build:configure
    ```
 
-   Follow the prompts. This creates or updates `eas.json` and links the app to your Expo account.
+   To move the app to a different Expo account, remove `extra.eas.projectId` and `owner` from `app.json`, then run `npx eas-cli@latest init` to link it again.
 
-3. Configure build profiles in `eas.json`. Keep any settings created by `build:configure` that your project needs; make sure the profiles include the following:
+2. `eas.json` already exists, with `development`, `preview` and `production` profiles. Version numbers are managed remotely (`"appVersionSource": "remote"`), and production builds auto-increment. Before building, add the environment names, an APK build type for preview, and an iOS Simulator profile. The resulting file:
 
    ```json
    {
+     "cli": {
+       "version": ">= 24.10.0",
+       "appVersionSource": "remote"
+     },
      "build": {
+       "development": {
+         "developmentClient": true,
+         "distribution": "internal"
+       },
        "preview": {
          "distribution": "internal",
          "environment": "preview",
@@ -108,11 +115,14 @@ These steps assume the Expo app is at the repository root, as described in [REBU
            "simulator": true
          }
        }
+     },
+     "submit": {
+       "production": {}
      }
    }
    ```
 
-   If `eas.json` already has a `cli` section or other settings, preserve them and merge these build profiles instead of overwriting the file.
+   The `development` profile builds a development client. It needs the `expo-dev-client` package, which the project does not include yet. Install it with `npx expo install expo-dev-client` before using that profile. The preview and production profiles do not need it.
 
 ### 3. Build for Android
 
@@ -176,4 +186,4 @@ TestFlight lets invited testers install the app after Apple processes the build.
 
 ### 5. Updates and future builds
 
-Whenever you change native app code or configuration, run the relevant build command again and share/install the new binary. EAS Build’s free allowance is limited (currently up to 15 Android and 15 iOS builds); check [EAS pricing](https://expo.dev/pricing) for current limits. Keep a copy of signing credentials and source code, and test login, access policies, and data operations against the intended Supabase project before distributing each release.
+The project does not include `expo-updates`, so over-the-air updates (EAS Update) are not set up. Every app change, including JavaScript-only changes, reaches users only through a new build. Run the relevant build command again and share or install the new binary. Database migrations are separate: apply them in Supabase before installing a build that depends on them. EAS Build’s free allowance is limited (currently up to 15 Android and 15 iOS builds); check [EAS pricing](https://expo.dev/pricing) for current limits. Keep a copy of signing credentials and source code, and test login, access policies, and data operations against the intended Supabase project before distributing each release.
