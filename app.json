@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "DLegacy",
-    "slug": "dance-studio",
+    "slug": "d-legacy",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -9,10 +9,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.yourstudio.dlegacy",
-      "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
-      }
+      "bundleIdentifier": "com.yourstudio.dlegacy"
     },
     "android": {
       "adaptiveIcon": {
@@ -47,9 +44,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "6a099bea-c72d-4681-b0c4-f57a1489bbaa"
+        "projectId": "a3776172-20b3-40b8-ae67-869fba10611a"
       }
     },
-    "owner": "gokul2711"
+    "owner": "dhanabhuvaneshwarivs-team"
   }
 }

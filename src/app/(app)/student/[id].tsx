@@ -2,6 +2,9 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
+import { PauseControls } from '@/components/pause-controls';
+import { PayerChoice } from '@/components/payer-choice';
+import { PaymentHistory } from '@/components/payment-history';
 import {
   findPhoneMatches,
   SharedPhoneNotice,
@@ -9,11 +12,11 @@ import {
   toValues,
   validateStudent,
   type PhoneMatch,
-  type StudentRow,
   type StudentValues,
 } from '@/components/student-form';
 import { Badge, Button, Card, Choices, ErrorText, Field, Muted, Row, SectionHeader, Spinner, Title } from '@/components/ui';
-import { isValidIsoDate, PAYMENT_METHODS, rupees, shortDate, statusInfo, studioToday, WHOLE_NUMBER } from '@/lib/format';
+import { canRenew, isReplacedByRenewal, isValidIsoDate, membershipStatusInfo, PAYMENT_METHODS, rupees, shortDate, studioToday, WHOLE_NUMBER } from '@/lib/format';
+import { fetchGuardianLinks, guardianLabel, type GuardianLink } from '@/lib/guardians';
 import { useStudioId } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 import { useLoad } from '@/lib/use-load';
@@ -26,13 +29,19 @@ type Membership = {
   end_date: string | null;
   amount_due_rupees: number;
   outstanding_rupees: number;
+  combo_id: number | null;
+  is_renewed: boolean;
+  recently_renewed: boolean;
+  pause_from: string | null;
+  pause_resume_on: string | null;
+  pause_days_left: number | null;
   batches: string[];
 };
 
 async function fetchMemberships(studentId: number) {
   const m = await supabase
     .from('membership_overview')
-    .select('id, status, lifecycle, start_date, end_date, amount_due_rupees, outstanding_rupees')
+    .select('id, status, lifecycle, start_date, end_date, amount_due_rupees, outstanding_rupees, combo_id, is_renewed, recently_renewed, pause_from, pause_resume_on, pause_days_left')
     .eq('student_id', studentId)
     .neq('status', 'cancelled')
     .order('created_at', { ascending: false });
@@ -54,6 +63,31 @@ async function fetchMemberships(studentId: number) {
   return { data, error: null };
 }
 
+type Bundle =
+  | { ok: false; error: string }
+  | {
+      ok: true;
+      row: { student_number: number; full_name: string; date_of_birth: string; phone: string | null; email: string | null };
+      isKid: boolean;
+      guardians: GuardianLink[];
+    };
+
+async function fetchStudentBundle(studentId: number): Promise<Bundle> {
+  const [s, o, g] = await Promise.all([
+    supabase.from('students').select('student_number, full_name, date_of_birth, phone, email').eq('id', studentId).single(),
+    supabase.from('student_overview').select('is_kid').eq('id', studentId).single(),
+    fetchGuardianLinks(studentId),
+  ]);
+  const failed = s.error?.message ?? o.error?.message ?? g.error;
+  if (failed) return { ok: false, error: failed };
+  return {
+    ok: true,
+    row: s.data as Extract<Bundle, { ok: true }>['row'],
+    isKid: (o.data as { is_kid: boolean }).is_kid,
+    guardians: g.data,
+  };
+}
+
 export default function EditStudent() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const studentId = Number(id);
@@ -61,25 +95,37 @@ export default function EditStudent() {
 
   const [heading, setHeading] = useState('Edit student');
   const [values, setValues] = useState<StudentValues | null>(null);
+  const [saved, setSavedState] = useState<{ isKid: boolean; guardians: GuardianLink[] } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [savedNotice, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sharedWith, setSharedWith] = useState<PhoneMatch[] | null>(null);
   const memberships = useLoad(fetchMemberships, studentId);
+  const current = memberships.data?.filter((m) => !isReplacedByRenewal(m));
+  // Remounting the payment history re-reads it after a payment or cancellation.
+  const [historyKey, setHistoryKey] = useState(0);
+  const refresh = () => {
+    void memberships.reload();
+    setHistoryKey((k) => k + 1);
+  };
+
+  // Also applied after saving, so "child or adult" and the guardians follow the saved date of birth.
+  function apply(b: Bundle, fillForm: boolean) {
+    if (!b.ok) return setLoadError(b.error);
+    setHeading(`#${b.row.student_number} ${b.row.full_name}`);
+    setSavedState({ isKid: b.isKid, guardians: b.guardians });
+    if (fillForm) setValues(toValues(b.row, b.guardians));
+  }
 
   useEffect(() => {
-    supabase
-      .from('students')
-      .select('student_number, full_name, date_of_birth, phone, guardian_name, guardian_phone, email')
-      .eq('id', studentId)
-      .single()
-      .then(({ data, error }) => {
-        if (error) return setLoadError(error.message);
-        const row = data as StudentRow & { student_number: number };
-        setHeading(`#${row.student_number} ${row.full_name}`);
-        setValues(toValues(row));
-      });
+    let live = true;
+    void fetchStudentBundle(studentId).then((b) => {
+      if (live) apply(b, true);
+    });
+    return () => {
+      live = false;
+    };
   }, [studentId]);
 
   async function saveDetails() {
@@ -92,21 +138,29 @@ export default function EditStudent() {
     setBusy(true);
     try {
       if (sharedWith === null) {
-        const { matches, error } = await findPhoneMatches(studioId, result.row, studentId);
+        const { matches, error } = await findPhoneMatches(studioId, result.row.phone, studentId);
         if (error) return setError(error);
         if (matches.length) return setSharedWith(matches);
       }
-      const { error } = await supabase.from('students').update(result.row).eq('id', studentId);
+      const { error } = await supabase.rpc('update_student', {
+        p_student_id: studentId,
+        p_full_name: result.row.full_name,
+        p_date_of_birth: result.row.date_of_birth,
+        p_phone: result.row.phone,
+        p_email: result.row.email,
+        p_guardians: result.row.guardians,
+      });
       if (error) return setError(error.message);
       setSharedWith(null);
       setSaved(true);
+      apply(await fetchStudentBundle(studentId), false);
     } finally {
       setBusy(false);
     }
   }
 
   if (loadError) return <ErrorText>{loadError}</ErrorText>;
-  if (!values) return <Spinner />;
+  if (!values || !saved) return <Spinner />;
 
   return (
     <ScrollView
@@ -116,6 +170,8 @@ export default function EditStudent() {
       <Stack.Screen options={{ title: heading }} />
 
       <StudentFields
+        studioId={studioId}
+        studentId={studentId}
         values={values}
         onChange={(patch) => {
           setValues((v) => (v ? { ...v, ...patch } : v));
@@ -125,36 +181,66 @@ export default function EditStudent() {
       />
       {sharedWith && <SharedPhoneNotice matches={sharedWith} />}
       {error && <ErrorText>{error}</ErrorText>}
-      {saved && <Muted>Details saved.</Muted>}
+      {savedNotice && <Muted>Details saved.</Muted>}
       <Button label={sharedWith ? 'Save anyway' : 'Save details'} onPress={saveDetails} busy={busy} />
+
+      {saved.isKid && saved.guardians.length > 0 && (
+        <>
+          <SectionHeader>Family payment</SectionHeader>
+          <Muted>Pay for this child and their brothers or sisters in one transaction.</Muted>
+          {saved.guardians.map((g) => (
+            <Button
+              key={g.guardian_id}
+              label={`Pay with ${guardianLabel(g)}`}
+              variant="plain"
+              onPress={() => router.push({ pathname: '/family-payment', params: { guardianId: String(g.guardian_id) } })}
+            />
+          ))}
+        </>
+      )}
 
       <SectionHeader>Memberships</SectionHeader>
       {memberships.error && <ErrorText>{memberships.error}</ErrorText>}
       {memberships.isLoading && !memberships.data && <Spinner />}
-      {memberships.data?.length === 0 && <Muted>No memberships yet.</Muted>}
+      {current?.length === 0 && <Muted>No memberships yet.</Muted>}
       <View style={{ marginHorizontal: -16 }}>
-        {memberships.data?.map((m) => <MembershipCard key={m.id} membership={m} onChanged={memberships.reload} />)}
+        {current?.map((m) => (
+          <MembershipCard key={m.id} studentId={studentId} membership={m} payer={saved} onChanged={refresh} />
+        ))}
       </View>
       <Button
         label="Add to another batch"
         variant="plain"
         onPress={() => router.push({ pathname: '/enroll/[studentId]', params: { studentId: String(studentId) } })}
       />
+
+      <PaymentHistory key={historyKey} studentId={studentId} onChanged={memberships.reload} />
     </ScrollView>
   );
 }
 
-function MembershipCard({ membership: m, onChanged }: { membership: Membership; onChanged: () => void }) {
-  const [mode, setMode] = useState<'view' | 'start' | 'pay'>('view');
+function MembershipCard({
+  studentId,
+  membership: m,
+  payer,
+  onChanged,
+}: {
+  studentId: number;
+  membership: Membership;
+  payer: { isKid: boolean; guardians: GuardianLink[] };
+  onChanged: () => void;
+}) {
+  const [mode, setMode] = useState<'view' | 'start' | 'pay' | 'cancel'>('view');
   const [startDate, setStartDate] = useState(m.start_date ?? studioToday());
   const [reason, setReason] = useState('');
   const [amount, setAmount] = useState(String(m.outstanding_rupees));
   const [method, setMethod] = useState<string | null>(null);
   const [reference, setReference] = useState('');
   const [startNow, setStartNow] = useState(false);
+  const [payerId, setPayerId] = useState<number | null>(payer.guardians.length === 1 ? payer.guardians[0].guardian_id : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const status = statusInfo(m.status);
+  const status = membershipStatusInfo(m);
   const pending = m.lifecycle === 'pending_activation';
 
   const amountValue = WHOLE_NUMBER.test(amount.trim()) ? Number(amount.trim()) : null;
@@ -162,11 +248,23 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
   // Paying off a waiting membership in full always starts it, so the owner sets the date now.
   const activateWithPayment = pending && (clearsBalance || startNow);
 
-  function open(next: 'start' | 'pay') {
+  function open(next: 'start' | 'pay' | 'cancel') {
     setError(null);
+    setReason('');
     setStartDate(m.start_date ?? studioToday());
     setAmount(String(m.outstanding_rupees));
     setMode(next);
+  }
+
+  // Memberships and payments are never deleted; cancelling hides it from the lists and keeps the record.
+  async function cancelMembership() {
+    setError(null);
+    if (!reason.trim()) return setError('Enter a reason for cancelling.');
+    setBusy(true);
+    const { error } = await supabase.rpc('cancel_membership', { p_membership_id: m.id, p_reason: reason.trim() });
+    setBusy(false);
+    if (error) return setError(error.message);
+    onChanged();
   }
 
   async function saveStartDate() {
@@ -193,6 +291,7 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
     if (amountValue === null || amountValue < 1) return setError('Enter an amount of at least ₹1.');
     if (amountValue > m.outstanding_rupees) return setError(`Amount cannot be more than the ${rupees(m.outstanding_rupees)} due.`);
     if (method === null) return setError('Choose how they paid.');
+    if (payer.isKid && payerId === null) return setError('Choose which guardian paid.');
     if (activateWithPayment && !isValidIsoDate(startDate)) return setError('Enter the start date as YYYY-MM-DD.');
     setBusy(true);
     const { error } = await supabase.rpc('record_payment', {
@@ -201,6 +300,7 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
       p_method: method,
       p_reference: reference.trim() || null,
       p_activate_start_date: activateWithPayment ? startDate : null,
+      p_payer_guardian_id: payer.isKid ? payerId : null,
     });
     setBusy(false);
     if (error) return setError(error.message);
@@ -223,6 +323,8 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
         {m.outstanding_rupees > 0 && <Muted>Due {rupees(m.outstanding_rupees)}</Muted>}
       </Row>
 
+      <PauseControls membership={m} onChanged={onChanged} />
+
       {mode === 'start' && (
         <View style={{ gap: 10, marginTop: 6 }}>
           <Field label={pending ? 'Start date' : 'New start date'} value={startDate} onChangeText={setStartDate} placeholder="YYYY-MM-DD" />
@@ -237,6 +339,7 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
         <View style={{ gap: 10, marginTop: 6 }}>
           <Field label={`Amount (₹, up to ${rupees(m.outstanding_rupees)})`} value={amount} onChangeText={setAmount} keyboardType="number-pad" />
           <Choices options={PAYMENT_METHODS} value={method} onChange={setMethod} />
+          {payer.isKid && <PayerChoice guardians={payer.guardians} value={payerId} onChange={setPayerId} />}
           <Field label="Reference" value={reference} onChangeText={setReference} placeholder="Optional, e.g. UPI ref" />
           {pending &&
             (clearsBalance ? (
@@ -258,10 +361,38 @@ function MembershipCard({ membership: m, onChanged }: { membership: Membership; 
         </View>
       )}
 
+      {mode === 'cancel' && (
+        <View style={{ gap: 10, marginTop: 6 }}>
+          <Muted>
+            This removes the membership from the student&apos;s list and takes them out of the batch (unless another membership still covers it).
+            {m.amount_due_rupees > m.outstanding_rupees ? ` The ${rupees(m.amount_due_rupees - m.outstanding_rupees)} still counted as paid on it is voided.` : ''}
+            {' '}Payment history keeps the record.
+          </Muted>
+          <Field label="Reason" value={reason} onChangeText={setReason} placeholder="e.g. added to the wrong batch" />
+          {error && <ErrorText>{error}</ErrorText>}
+          <Button label="Cancel membership" onPress={cancelMembership} busy={busy} />
+          <Button label="Keep membership" variant="plain" onPress={() => setMode('view')} />
+        </View>
+      )}
+
       {mode === 'view' && (
         <>
+          {m.is_renewed && <Muted>Renewed.</Muted>}
+          {m.amount_due_rupees > 0 && m.outstanding_rupees === m.amount_due_rupees && (
+            <Muted>No payment is counted on this membership. Record a payment, or cancel it.</Muted>
+          )}
+          {canRenew(m) && (
+            <Button
+              label="Renew"
+              variant="plain"
+              onPress={() =>
+                router.push({ pathname: '/enroll/[studentId]', params: { studentId: String(studentId), renew: String(m.id) } })
+              }
+            />
+          )}
           {m.outstanding_rupees > 0 && <Button label="Record payment" variant="plain" onPress={() => open('pay')} />}
           <Button label={pending ? 'Set start date' : 'Change start date'} variant="plain" onPress={() => open('start')} />
+          <Button label="Cancel membership" variant="plain" onPress={() => open('cancel')} />
         </>
       )}
     </Card>

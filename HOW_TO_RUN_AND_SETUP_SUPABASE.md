@@ -17,7 +17,7 @@ npm test
 npm run test:mutation
 ```
 
-The expected results include `PASSED: 172`, `ALL CHECKS PASSED`, `ALL SMOKE TESTS PASSED - nothing was saved`, and `MUTANTS CAUGHT: 11/11`.
+The expected results include `PASSED: 215`, `ALL CHECKS PASSED`, `ALL SMOKE TESTS PASSED - nothing was saved`, and `MUTANTS CAUGHT: 26/26`.
 
 Install the app dependencies:
 
@@ -30,13 +30,15 @@ npm install
 
 ### Use the existing `d-legacy-dev` project
 
-Do not apply the migration or run `supabase/dev/reset_schema.sql` against this project. Its schema and studios are already present. Configure the app's local environment file as below.
+Do not apply the initial schema migration or run `supabase/dev/reset_schema.sql` against this project. Its schema and studios are already present. Configure the app's local environment file as below.
+
+Later migrations must be run once each, in filename order, in the SQL Editor. [`20261006000000_attendance_active_membership.sql`](./supabase/migrations/20261006000000_attendance_active_membership.sql) limits attendance to students whose activated membership covers the class date; it only replaces two functions and is safe to run again. [`20261007000000_attendance_history.sql`](./supabase/migrations/20261007000000_attendance_history.sql) adds the read-only attendance history view and functions; run it once. [`20261008000000_renewals.sql`](./supabase/migrations/20261008000000_renewals.sql) adds renewal tracking; run it once. [`20261009000000_restore_student.sql`](./supabase/migrations/20261009000000_restore_student.sql) reopens enrolment when an archived student is restored; it only replaces one trigger function and is safe to run again. [`20261010000000_student_expiring_status.sql`](./supabase/migrations/20261010000000_student_expiring_status.sql) makes the student status show Expiring soon / Expires today; it only replaces one view and is safe to run again.
 
 ### Set up a new, empty Supabase project
 
 Use the Supabase Dashboard; the Supabase CLI is not used for this setup.
 
-1. In the project's SQL Editor, run the complete contents of [`supabase/migrations/20261001000000_initial_schema.sql`](./supabase/migrations/20261001000000_initial_schema.sql) once.
+1. In the project's SQL Editor, run the complete contents of every file in [`supabase/migrations`](./supabase/migrations/), once each, in filename order.
 2. In **Authentication → Users**, add the studio owner's user and copy its User UID.
 3. Run this SQL once, replacing the placeholder with that UID:
 

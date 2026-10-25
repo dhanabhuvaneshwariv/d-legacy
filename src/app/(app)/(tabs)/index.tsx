@@ -1,15 +1,16 @@
+import { router } from 'expo-router';
 import { useMemo } from 'react';
-import { FlatList, View } from 'react-native';
+import { FlatList, Pressable, View } from 'react-native';
 
 import { Badge, Card, Choices, Muted, Row, SectionHeader, StateMessage, Title } from '@/components/ui';
-import { clockTime, rupees } from '@/lib/format';
+import { clockTime, rupees, studioToday } from '@/lib/format';
 import { useStudioId } from '@/lib/studio';
-import { supabase } from '@/lib/supabase';
+import { fetchAll, supabase } from '@/lib/supabase';
 import { useThemeChoice, type ThemeChoice } from '@/lib/theme';
 import { useLoad } from '@/lib/use-load';
 
 type ClassRow = { batch_id: number; batch_name: string; start_time: string; end_time: string; attendance_taken: boolean };
-type MembershipRow = { status: string; outstanding_rupees: number };
+type MembershipRow = { status: string; outstanding_rupees: number; is_renewed: boolean };
 
 const fetchClasses = (studioId: number) =>
   supabase
@@ -20,12 +21,40 @@ const fetchClasses = (studioId: number) =>
     .then((r) => ({ data: r.data as ClassRow[] | null, error: r.error }));
 
 const fetchMemberships = (studioId: number) =>
+  fetchAll<MembershipRow>((from, to) =>
+    supabase
+      .from('membership_overview')
+      .select('status, outstanding_rupees, is_renewed')
+      .eq('studio_id', studioId)
+      .eq('student_archived', false)
+      .neq('status', 'cancelled')
+      .order('id')
+      .range(from, to),
+  );
+
+const fetchUnmarked = (studioId: number) =>
   supabase
-    .from('membership_overview')
-    .select('status, outstanding_rupees')
+    .rpc('unmarked_classes', { p_studio_id: studioId })
+    .then((r) => ({ data: r.data as { batch_id: number }[] | null, error: r.error }));
+
+// Trials booked for today's classes, counted per batch (trial members are not students, so they have their own count).
+const fetchTrialCounts = (studioId: number) =>
+  supabase
+    .from('trials')
+    .select('batch_id')
     .eq('studio_id', studioId)
-    .neq('status', 'cancelled')
-    .then((r) => ({ data: r.data as MembershipRow[] | null, error: r.error }));
+    .eq('trial_date', studioToday())
+    .eq('is_cancelled', false)
+    .then((r) => ({
+      data: r.data ? countBy((r.data as { batch_id: number }[]).map((t) => t.batch_id)) : null,
+      error: r.error,
+    }));
+
+function countBy(ids: number[]) {
+  const counts = new Map<number, number>();
+  for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return counts;
+}
 
 const THEME_OPTIONS: { value: ThemeChoice; label: string }[] = [
   { value: 'system', label: 'Auto' },
@@ -37,11 +66,14 @@ export default function Today() {
   const studioId = useStudioId();
   const classes = useLoad(fetchClasses, studioId);
   const memberships = useLoad(fetchMemberships, studioId);
+  const unmarked = useLoad(fetchUnmarked, studioId);
+  const trialCounts = useLoad(fetchTrialCounts, studioId);
   const [themeChoice, setThemeChoice] = useThemeChoice();
 
   const attention = useMemo(() => {
     const rows = memberships.data ?? [];
-    const count = (...statuses: string[]) => rows.filter((m) => statuses.includes(m.status)).length;
+    // A renewed membership no longer needs chasing, so it drops out of the expiry counts.
+    const count = (...statuses: string[]) => rows.filter((m) => !m.is_renewed && statuses.includes(m.status)).length;
     return {
       expiring: count('expiring_soon', 'expires_today'),
       recentlyExpired: count('recently_expired'),
@@ -58,6 +90,8 @@ export default function Today() {
       onRefresh={() => {
         void classes.reload();
         void memberships.reload();
+        void unmarked.reload();
+        void trialCounts.reload();
       }}
       contentContainerStyle={{ paddingBottom: 24 }}
       ListHeaderComponent={
@@ -68,6 +102,7 @@ export default function Today() {
             <Row><Muted>Expired in the last 7 days</Muted><Title>{attention.recentlyExpired}</Title></Row>
             <Row><Muted>Awaiting activation</Muted><Title>{attention.awaiting}</Title></Row>
             <Row><Muted>Total balance due</Muted><Title>{rupees(attention.outstanding)}</Title></Row>
+            <Row><Muted>Classes not marked (last 7 days)</Muted><Title>{unmarked.data?.length ?? 0}</Title></Row>
           </Card>
           <SectionHeader>Today&apos;s classes</SectionHeader>
         </View>
@@ -82,13 +117,26 @@ export default function Today() {
         </View>
       }
       renderItem={({ item }) => (
-        <Card>
-          <Row>
-            <Title>{item.batch_name}</Title>
-            <Badge label={item.attendance_taken ? 'Attendance taken' : 'Not taken'} tone={item.attendance_taken ? 'good' : 'warn'} />
-          </Row>
-          <Muted>{clockTime(item.start_time)} – {clockTime(item.end_time)}</Muted>
-        </Card>
+        // The timestamp makes every tap a new request, so the Attendance tab re-applies it even for the same class.
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Take attendance for ${item.batch_name}`}
+          onPress={() =>
+            router.navigate({
+              pathname: '/attendance',
+              params: { batchId: String(item.batch_id), date: studioToday(), t: String(Date.now()) },
+            })
+          }
+          style={({ pressed }) => pressed && { opacity: 0.7 }}>
+          <Card>
+            <Row>
+              <Title>{item.batch_name}</Title>
+              <Badge label={item.attendance_taken ? 'Attendance taken' : 'Not taken'} tone={item.attendance_taken ? 'good' : 'warn'} />
+            </Row>
+            <Muted>{clockTime(item.start_time)} – {clockTime(item.end_time)}</Muted>
+            <Muted>Trial students today: {trialCounts.data?.get(item.batch_id) ?? 0}</Muted>
+          </Card>
+        </Pressable>
       )}
     />
   );

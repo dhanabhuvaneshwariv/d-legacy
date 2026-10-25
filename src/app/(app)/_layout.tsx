@@ -1,10 +1,14 @@
 import { Stack } from 'expo-router';
 import { Text, View } from 'react-native';
 
-import { Button, Spinner } from '@/components/ui';
+import { Button, HomeButton, Spinner } from '@/components/ui';
 import { StudioProvider, useStudio } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 import { makeStyles, useAppTheme } from '@/lib/theme';
+
+function StackHomeButton() {
+  return <HomeButton />;
+}
 
 export default function AppLayout() {
   return (
@@ -34,13 +38,19 @@ function StudioGate() {
       screenOptions={{
         headerStyle: { backgroundColor: theme.chrome },
         headerTintColor: theme.chromeText,
+        // The back arrow returns one screen; this returns straight to Today.
+        headerRight: StackHomeButton,
         contentStyle: { backgroundColor: theme.background },
       }}>
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="batch/[id]" options={{ title: 'Batch' }} />
       <Stack.Screen name="student/new" options={{ title: 'New student' }} />
       <Stack.Screen name="student/[id]" options={{ title: 'Edit student' }} />
+      <Stack.Screen name="student-view/[id]" options={{ title: 'Student' }} />
+      <Stack.Screen name="trial/new" options={{ title: 'Book trial' }} />
       <Stack.Screen name="enroll/[studentId]" options={{ title: 'Enrol' }} />
+      <Stack.Screen name="family-payment" options={{ title: 'Family payment' }} />
+      <Stack.Screen name="student-attendance/[studentId]" options={{ title: 'Attendance history' }} />
     </Stack>
   );
 }

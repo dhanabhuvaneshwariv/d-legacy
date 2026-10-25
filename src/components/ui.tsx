@@ -1,18 +1,13 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import type { ComponentProps, PropsWithChildren, ReactNode } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { router } from 'expo-router';
+import { useState, type ComponentProps, type PropsWithChildren, type ReactNode } from 'react';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputProps } from 'react-native';
 
 import type { Tone } from '@/lib/format';
 import { makeStyles, useAppTheme } from '@/lib/theme';
 
-export function Card({ children, onPress }: PropsWithChildren<{ onPress?: () => void }>) {
-  const styles = useStyles();
-  if (!onPress) return <View style={styles.card}>{children}</View>;
-  return (
-    <Pressable style={({ pressed }) => [styles.card, pressed && styles.pressed]} onPress={onPress}>
-      {children}
-    </Pressable>
-  );
+export function Card({ children }: PropsWithChildren) {
+  return <View style={useStyles().card}>{children}</View>;
 }
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
@@ -28,6 +23,28 @@ export function IconButton({ icon, label, onPress }: { icon: IconName; label: st
       onPress={onPress}
       style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
       <Ionicons name={icon} size={22} color={theme.accent} />
+    </Pressable>
+  );
+}
+
+// Closes any screens opened on top of the tabs, then switches to the Today tab.
+function goToToday() {
+  if (router.canDismiss()) router.dismissAll();
+  router.navigate('/');
+}
+
+// Header button that returns to the Today tab from anywhere.
+export function HomeButton({ inset = 0 }: { inset?: number }) {
+  const styles = useStyles();
+  const theme = useAppTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Go to Today"
+      hitSlop={10}
+      onPress={goToToday}
+      style={({ pressed }) => [{ marginHorizontal: inset }, pressed && styles.pressed]}>
+      <Ionicons name="home-outline" size={22} color={theme.chromeAccent} />
     </Pressable>
   );
 }
@@ -165,6 +182,66 @@ export function ErrorText({ children }: PropsWithChildren) {
   return <Text style={useStyles().error}>{children}</Text>;
 }
 
+export function Select<T extends string | number>({
+  label,
+  placeholder,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  options: { value: T; label: string }[];
+  value: T | null;
+  onChange: (value: T) => void;
+}) {
+  const styles = useStyles();
+  const theme = useAppTheme();
+  const [open, setOpen] = useState(false);
+  const selected = options.find((o) => o.value === value);
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label}: ${selected?.label ?? placeholder}`}
+        disabled={options.length === 0}
+        onPress={() => setOpen(true)}
+        style={({ pressed }) => [styles.input, styles.select, options.length === 0 && styles.disabled, pressed && styles.pressed]}>
+        <Text style={selected ? styles.selectText : styles.muted}>{selected?.label ?? placeholder}</Text>
+        <Ionicons name="chevron-down" size={18} color={theme.muted} />
+      </Pressable>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <View style={styles.backdrop}>
+          <Pressable accessibilityLabel="Close" style={styles.backdropTap} onPress={() => setOpen(false)} />
+          <View style={styles.sheet}>
+            <Text style={styles.section}>{label}</Text>
+            <ScrollView>
+              {options.map((o) => {
+                const on = o.value === value;
+                return (
+                  <Pressable
+                    key={String(o.value)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on }}
+                    onPress={() => {
+                      setOpen(false);
+                      onChange(o.value);
+                    }}
+                    style={({ pressed }) => [styles.option, pressed && styles.pressed]}>
+                    <Text style={[styles.optionText, on && styles.optionTextOn]}>{o.label}</Text>
+                    {on && <Ionicons name="checkmark" size={18} color={theme.accent} />}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
 const useStyles = makeStyles((t) => ({
   card: {
     backgroundColor: t.card,
@@ -236,4 +313,28 @@ const useStyles = makeStyles((t) => ({
   choiceOn: { backgroundColor: t.primary, borderColor: t.primary },
   choiceText: { color: t.text, fontSize: 14 },
   choiceTextOn: { color: t.onPrimary, fontWeight: '600' },
+  select: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  selectText: { fontSize: 16, color: t.text, flexShrink: 1 },
+  backdrop: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0, 0, 0, 0.5)' },
+  backdropTap: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  sheet: {
+    maxHeight: '70%',
+    backgroundColor: t.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: t.border,
+    paddingBottom: 8,
+  },
+  option: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+    borderTopColor: t.border,
+  },
+  optionText: { fontSize: 16, color: t.text, flexShrink: 1 },
+  optionTextOn: { fontWeight: '600', color: t.accent },
 }));

@@ -26,7 +26,9 @@ export default function SignIn() {
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.body}>
         <View style={styles.header}>
-          <Text style={styles.brand}>D&apos;LEGACY</Text>
+          <Text style={styles.brand}>
+            D<Text style={styles.apostrophe}>&apos;</Text>LEGACY
+          </Text>
           <View style={styles.rule} />
           <Text style={styles.subtitle}>Studio manager</Text>
         </View>
@@ -59,7 +61,8 @@ const useStyles = makeStyles((t) => ({
   screen: { flex: 1, backgroundColor: t.background },
   body: { flex: 1, justifyContent: 'center', padding: 24, gap: 16 },
   header: { alignItems: 'center', marginBottom: 16, gap: 8 },
-  brand: { fontSize: 32, fontWeight: '700', letterSpacing: 4, color: t.accent },
+  brand: { fontSize: 32, fontWeight: '700', letterSpacing: 4, color: t.dark ? t.text : t.muted },
+  apostrophe: { color: t.accent },
   rule: { width: 64, height: 2, backgroundColor: t.chromeAccent },
   subtitle: { fontSize: 14, letterSpacing: 2, textTransform: 'uppercase', color: t.muted },
 }));

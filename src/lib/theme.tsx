@@ -1,6 +1,6 @@
 import { DefaultTheme, ThemeProvider as NavigationThemeProvider, type Theme } from 'expo-router';
 import { createContext, use, useMemo, useState, type PropsWithChildren } from 'react';
-import { StyleSheet, useColorScheme } from 'react-native';
+import { StyleSheet, useColorScheme, type ImageStyle, type TextStyle, type ViewStyle } from 'react-native';
 
 import { deviceStorage } from './device-storage';
 import type { Tone } from './format';
@@ -147,8 +147,11 @@ export function useThemeChoice() {
   return [choice, setChoice] as const;
 }
 
+// React Native no longer exports StyleSheet.NamedStyles, so the same shape is spelled out here.
+type NamedStyles<T> = { [P in keyof T]: ViewStyle | TextStyle | ImageStyle };
+
 // Builds a component's styles once per theme instead of once per render.
-export function makeStyles<T extends StyleSheet.NamedStyles<T>>(factory: (theme: AppTheme) => T & StyleSheet.NamedStyles<T>) {
+export function makeStyles<T extends NamedStyles<T>>(factory: (theme: AppTheme) => T & NamedStyles<T>) {
   const cache = new Map<AppTheme, T>();
   return function useStyles(): T {
     const theme = useAppTheme();

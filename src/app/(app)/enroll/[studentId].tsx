@@ -2,8 +2,10 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 
+import { PayerChoice } from '@/components/payer-choice';
 import { Button, Card, Choices, ErrorText, Field, Muted, Row, SectionHeader, Spinner, Title } from '@/components/ui';
-import { isValidIsoDate, PAYMENT_METHODS, rupees, studioToday, WHOLE_NUMBER as WHOLE } from '@/lib/format';
+import { addDays, isValidIsoDate, PAYMENT_METHODS, rupees, studioToday, WHOLE_NUMBER as WHOLE } from '@/lib/format';
+import { usePayer } from '@/lib/guardians';
 import { useStudioId } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 
@@ -11,12 +13,16 @@ type Student = { id: number; student_number: number; full_name: string };
 type Batch = { id: number; name: string };
 type Duration = { id: number; label: string; days: number };
 type Price = { batch_id: number; duration_id: number; price_rupees: number };
+type Renewal = { id: number; batchId: number; batchName: string };
 
 export default function Enrol() {
-  const { studentId } = useLocalSearchParams<{ studentId: string }>();
+  // `renew` is the id of the membership being renewed; the batch is then fixed to that membership's batch.
+  const { studentId, renew } = useLocalSearchParams<{ studentId: string; renew?: string }>();
   const studioId = useStudioId();
-
+  const payer = usePayer(Number(studentId));
+  const [payerId, setPayerId] = useState<number | null>(null);
   const [student, setStudent] = useState<Student | null>(null);
+  const [renewal, setRenewal] = useState<Renewal | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [durations, setDurations] = useState<Duration[]>([]);
   const [prices, setPrices] = useState<Price[]>([]);
@@ -45,12 +51,36 @@ export default function Enrol() {
       const failed = s.error ?? b.error ?? d.error ?? p.error;
       if (failed) return setError(failed.message);
       const priceRows = p.data as Price[];
+      const durationRows = d.data as Duration[];
       setStudent(s.data as Student);
       setBatches((b.data as Batch[]).filter((x) => priceRows.some((r) => r.batch_id === x.id)));
-      setDurations(d.data as Duration[]);
+      setDurations(durationRows);
       setPrices(priceRows);
+      if (!renew) return;
+
+      const [m, mb] = await Promise.all([
+        supabase.from('memberships').select('id, student_id, duration_days, end_date').eq('id', Number(renew)).single(),
+        supabase.from('membership_batches').select('batch_id').eq('membership_id', Number(renew)),
+      ]);
+      const renewFailed = m.error ?? mb.error;
+      if (renewFailed) return setError(renewFailed.message);
+      const prev = m.data as { id: number; student_id: number; duration_days: number; end_date: string };
+      const links = mb.data as { batch_id: number }[];
+      if (prev.student_id !== Number(studentId) || links.length !== 1) return setError('This membership cannot be renewed here.');
+      const renewBatchId = links[0].batch_id;
+      const nb = await supabase.from('batches').select('name').eq('id', renewBatchId).single();
+      if (nb.error) return setError(nb.error.message);
+      setRenewal({ id: prev.id, batchId: renewBatchId, batchName: (nb.data as { name: string }).name });
+      setBatchId(renewBatchId);
+      const sameLength = durationRows.find(
+        (x) => x.days === prev.duration_days && priceRows.some((r) => r.batch_id === renewBatchId && r.duration_id === x.id),
+      );
+      setDurationId(sameLength?.id ?? null);
+      const today = studioToday();
+      // Still running: continue without a gap. Already expired: start today (editable).
+      setStartDate(prev.end_date >= today ? addDays(prev.end_date, 1) : today);
     })().finally(() => setLoading(false));
-  }, [studentId, studioId]);
+  }, [studentId, studioId, renew]);
 
   const offered = useMemo(
     () => durations.filter((d) => prices.some((p) => p.batch_id === batchId && p.duration_id === d.id)),
@@ -73,6 +103,8 @@ export default function Enrol() {
     if (paidValue === null || paidValue < 1) return setError('Amount paid now must be at least ₹1.');
     if (paidValue > due) return setError(`Amount paid now cannot be more than ${rupees(due)}.`);
     if (method === null) return setError('Choose how they paid.');
+    if (payer === null) return setError('Still loading, try again in a moment.');
+    if (payer.isKid && payerId === null) return setError('Choose which guardian paid.');
     if (activate && !isValidIsoDate(startDate)) return setError('Enter the start date as YYYY-MM-DD.');
 
     setBusy(true);
@@ -86,6 +118,8 @@ export default function Enrol() {
       p_activate: activate,
       p_start_date: activate ? startDate : null,
       p_reference: reference.trim() || null,
+      p_renewed_from: renewal?.id ?? null,
+      p_payer_guardian_id: payer.isKid ? payerId : null,
     });
     setBusy(false);
     if (error) return setError(error.message);
@@ -96,10 +130,20 @@ export default function Enrol() {
 
   return (
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-      <Stack.Screen options={{ title: student ? `Enrol #${student.student_number} ${student.full_name}` : 'Enrol' }} />
+      <Stack.Screen
+        options={{
+          title: student ? `${renew ? 'Renew' : 'Enrol'} #${student.student_number} ${student.full_name}` : renew ? 'Renew' : 'Enrol',
+        }}
+      />
 
       <SectionHeader>Batch</SectionHeader>
-      {batches.length === 0 ? (
+      {renew ? (
+        renewal && batches.some((b) => b.id === renewal.batchId) ? (
+          <Title>{renewal.batchName}</Title>
+        ) : (
+          renewal && <Muted>{renewal.batchName} is inactive or has no price, so it can&apos;t be renewed.</Muted>
+        )
+      ) : batches.length === 0 ? (
         <Muted>No active batch has a price yet. Add prices in the Batches tab first.</Muted>
       ) : (
         <Choices
@@ -113,7 +157,7 @@ export default function Enrol() {
         />
       )}
 
-      {batchId !== null && (
+      {batchId !== null && batches.some((b) => b.id === batchId) && (
         <>
           <SectionHeader>Duration</SectionHeader>
           <Choices
@@ -149,6 +193,7 @@ export default function Enrol() {
           </Card>
           <Field label="Paid now (₹)" value={paidText} onChangeText={setPaid} keyboardType="number-pad" />
           <Choices options={PAYMENT_METHODS} value={method} onChange={setMethod} />
+          {payer?.isKid && <PayerChoice guardians={payer.guardians} value={payerId} onChange={setPayerId} />}
           <Field label="Reference" value={reference} onChangeText={setReference} placeholder="Optional, e.g. UPI ref" />
 
           <SectionHeader>Start</SectionHeader>
@@ -171,7 +216,7 @@ export default function Enrol() {
       )}
 
       {error && <ErrorText>{error}</ErrorText>}
-      <Button label="Create membership" onPress={save} busy={busy} disabled={price === null} />
+      <Button label={renew ? 'Renew membership' : 'Create membership'} onPress={save} busy={busy} disabled={price === null} />
     </ScrollView>
   );
 }

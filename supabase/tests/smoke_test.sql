@@ -43,7 +43,7 @@ declare
   v_studio bigint := current_setting('smoke.studio')::bigint;
   v_today  date := private.studio_today(current_setting('smoke.studio')::bigint);
   v_d30 bigint; v_d90 bigint; v_batch bigint; v_batch2 bigint; v_combo bigint;
-  v_stu bigint; v_kid bigint; v_m bigint; v_m2 bigint; v_mk bigint; v_pay bigint;
+  v_stu bigint; v_kid bigint; v_m bigint; v_m2 bigint; v_mk bigint; v_pay bigint; v_gp bigint;
   v_lead bigint; v_trial bigint; v_conv bigint; v_s bigint;
   v_r jsonb; v_n integer; v_case record;
 begin
@@ -65,8 +65,13 @@ begin
 
   insert into public.students (studio_id, full_name, phone, date_of_birth)
     values (v_studio, 'Smoke Adult', '+919900000001', '1995-01-01') returning id into v_stu;
-  insert into public.students (studio_id, full_name, date_of_birth, guardian_name, guardian_phone)
-    values (v_studio, 'Smoke Kid', '2016-01-01', 'Smoke Parent', '+919900000002') returning id into v_kid;
+  -- This script runs with constraints immediate, so a child and the guardian are saved under deferred checking.
+  set constraints all deferred;
+  v_kid := public.create_student(v_studio, 'Smoke Kid', '2016-01-01',
+    p_guardians => '[{"name": "Smoke Parent", "phone": "+919900000002"}]'::jsonb);
+  set constraints all immediate;
+  select g.id into v_gp from public.guardians g where g.studio_id = v_studio and g.phone = '+919900000002';
+  assert v_gp is not null, 'SMOKE FAIL: guardian was not saved';
   -- The smoke studio is brand new, so its numbering must start at 1 regardless of other studios.
   perform 1 from public.students where id = v_stu and student_number = 1;
   assert found, 'SMOKE FAIL: first student in a new studio is not number 1';
@@ -78,7 +83,7 @@ begin
     insert into public.students (studio_id, full_name, date_of_birth) values (v_studio, 'No Phone', '2000-01-01');
     raise exception 'SMOKE FAIL: student with no phone was allowed';
   exception when others then
-    if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like '%check constraint%' then raise exception 'SMOKE FAIL: no-phone rule: %', sqlerrm; end if;
+    if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like '%own phone%' then raise exception 'SMOKE FAIL: no-phone rule: %', sqlerrm; end if;
   end;
   begin
     insert into public.students (studio_id, full_name, phone, date_of_birth) values (v_studio, 'Future', '+919900000003', v_today + 1);
@@ -114,18 +119,18 @@ begin
 
   -- Partial combo payment, awaiting activation, then fully paid and activated
   v_mk := public.create_membership(p_student_id => v_kid, p_duration_id => v_d30, p_payment_rupees => 1000,
-            p_payment_method => 'cash', p_combo_id => v_combo, p_activate => false);
+            p_payment_method => 'cash', p_combo_id => v_combo, p_activate => false, p_payer_guardian_id => v_gp);
   perform 1 from public.membership_overview where id = v_mk and status = 'awaiting_activation' and outstanding_rupees = 3000;
   assert found, 'SMOKE FAIL: partial combo membership has wrong values';
   select count(*) into v_n from public.membership_batches where membership_id = v_mk;
   assert v_n = 2, 'SMOKE FAIL: combo should cover 2 batches';
   begin
-    perform public.record_payment(v_mk, 3001, 'upi');
+    perform public.record_payment(v_mk, 3001, 'upi', p_payer_guardian_id => v_gp);
     raise exception 'SMOKE FAIL: overpayment was allowed';
   exception when others then
     if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like '%exceeds the outstanding%' then raise exception 'SMOKE FAIL: overpayment rule: %', sqlerrm; end if;
   end;
-  v_r := public.record_payment(v_mk, 3000, 'card');
+  v_r := public.record_payment(v_mk, 3000, 'card', p_payer_guardian_id => v_gp);
   assert (v_r ->> 'outstanding_rupees')::int = 0 and (v_r ->> 'needs_activation')::boolean,
     'SMOKE FAIL: clearing the balance should ask for activation';
   perform public.activate_membership(v_mk, v_today);
@@ -164,10 +169,8 @@ begin
   end loop;
 
   -- Trial + attendance roster + marking
-  insert into public.leads (studio_id, full_name, phone, status, source)
-    values (v_studio, 'Smoke Lead', '+919900000099', 'trial_scheduled', 'walk-in') returning id into v_lead;
-  insert into public.trials (studio_id, lead_id, batch_id, trial_date) values (v_studio, v_lead, v_batch, v_today)
-    returning id into v_trial;
+  v_trial := public.book_trial(v_batch, v_today, 'Smoke Lead', '+919900000099', p_source => 'walk-in');
+  select lead_id into v_lead from public.trials where id = v_trial;
   select count(*) into v_n from public.attendance_roster(v_batch, v_today);
   assert v_n = 3, format('SMOKE FAIL: roster should have 2 students + 1 trial, got %s', v_n);
   perform public.mark_attendance(v_batch, v_today, jsonb_build_array(
@@ -182,7 +185,10 @@ begin
   assert found, 'SMOKE FAIL: today''s classes does not show attendance taken';
 
   -- Lead conversion
-  v_conv := public.convert_lead_to_student(v_lead, '2015-05-05', p_guardian_name => 'Lead Parent', p_guardian_phone => '+919900000099');
+  set constraints all deferred;
+  v_conv := public.convert_lead_to_student(v_lead, '2015-05-05',
+    p_guardians => '[{"name": "Lead Parent", "phone": "+919900000099"}]'::jsonb);
+  set constraints all immediate;
   perform 1 from public.leads where id = v_lead and status = 'converted' and converted_student_id = v_conv;
   assert found, 'SMOKE FAIL: lead not marked converted';
 
@@ -191,9 +197,19 @@ begin
   perform 1 from public.enrollments where student_id = v_kid and ended_on is null;
   assert not found, 'SMOKE FAIL: archived student still has open enrolments';
 
-  -- Reminder log
-  insert into public.reminder_logs (studio_id, membership_id, recipient, phone, message, reminder_kind, outcome, platform)
-    values (v_studio, v_m, 'student', '+919900000001', 'Smoke reminder', 'expiring_soon', 'owner_confirmed_sent', 'android');
+  -- Reminder log (only through the function, for a membership that is due)
+  select m.id into v_m2 from public.memberships m join public.students s on s.id = m.student_id
+    where s.studio_id = v_studio and s.full_name = 'Smoke Status -22';
+  perform public.log_membership_reminder(v_m2, null, 'Smoke reminder', true, 'web');
+  perform 1 from public.reminder_logs where membership_id = v_m2 and phone = '+919900001028' and recipient = 'student';
+  assert found, 'SMOKE FAIL: reminder was not logged for the student phone';
+  begin
+    insert into public.reminder_logs (studio_id, membership_id, recipient, phone, message, reminder_kind, outcome, platform)
+      values (v_studio, v_m, 'student', '+919900000001', 'Smoke reminder', 'expiring_soon', 'owner_confirmed_sent', 'android');
+    raise exception 'SMOKE FAIL: direct reminder insert was allowed';
+  exception when others then
+    if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like 'permission denied%' then raise exception 'SMOKE FAIL: direct reminder insert: %', sqlerrm; end if;
+  end;
 
   -- Money tables can't be written directly
   begin
@@ -213,6 +229,12 @@ begin
     raise exception 'SMOKE FAIL: student delete was allowed';
   exception when others then
     if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like 'permission denied%' then raise exception 'SMOKE FAIL: student delete: %', sqlerrm; end if;
+  end;
+  begin
+    insert into public.leads (studio_id, full_name, phone) values (v_studio, 'Direct Lead', '+919900000098');
+    raise exception 'SMOKE FAIL: direct lead insert was allowed';
+  exception when others then
+    if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like 'permission denied%' then raise exception 'SMOKE FAIL: direct lead insert: %', sqlerrm; end if;
   end;
 
   -- Rows can't point at another studio's data

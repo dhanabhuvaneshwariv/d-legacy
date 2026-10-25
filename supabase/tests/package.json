@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node schema.test.mjs && node smoke.local.mjs",
+    "test": "node schema.test.mjs && node smoke.local.mjs && node upgrade.test.mjs",
     "test:mutation": "node mutation.test.mjs",
     "test:all": "npm test && npm run test:mutation"
   },
