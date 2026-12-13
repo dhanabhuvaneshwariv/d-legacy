@@ -1,0 +1,31 @@
+Student workflows:
+Student registration
+Student Trial Booking
+Student Trial Conversion
+Student Trial No-Show
+Student Trial Cancellation
+Student membership renewal
+Student membership renewal reminder
+Student membership expiry
+Student archival
+Student restore
+Student info update
+
+
+Batch workflows:
+Batch creation (along with compensation)
+Batch update
+Batch archival
+Batch restore
+
+Attendance
+Attendance marking
+Attendance compensation
+
+
+Upcoming:
+batches shows, how many students with active memberships are enrolled to that batch in the card
+after integration in Vercel, add that origin to Google Cloud OAuth client. In Supabase, Authentication -> URL Configuration.
+plan for regular data backups
+Analytics
+Online bill generation & sharing
