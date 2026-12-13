@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { Button, Card, Choices, ErrorText, Field, Muted, Row, SectionHeader, Spinner, Title } from '@/components/ui';
+import { batchFitsAge, type AgeGroup } from '@/lib/batch-age';
 import { addDays, canRenew, isValidIsoDate, PAYMENT_METHODS, rupees, shortDate, statusInfo, studioToday, WHOLE_NUMBER as WHOLE } from '@/lib/format';
 import { fetchChildrenOfGuardian, type GuardianLink } from '@/lib/guardians';
 import { useStudioId } from '@/lib/studio';
@@ -23,7 +24,7 @@ type MembershipInfo = {
   is_renewed: boolean;
   batchIds: number[];
 };
-type Batch = { id: number; name: string };
+type Batch = { id: number; name: string; age_group: AgeGroup };
 type Duration = { id: number; label: string; days: number };
 type Price = { batch_id: number; duration_id: number; price_rupees: number };
 
@@ -49,6 +50,8 @@ export default function FamilyPayment() {
   const [balanceStart, setBalanceStart] = useState<Record<number, string>>({});
   const [plans, setPlans] = useState<Record<number, Plan>>({});
   const [method, setMethod] = useState<string | null>(null);
+  // The guardian pays unless one of their children (a brother or sister) is chosen instead.
+  const [paidBy, setPaidBy] = useState<'guardian' | number>('guardian');
   const [reference, setReference] = useState('');
   const [received, setReceived] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +71,7 @@ export default function FamilyPayment() {
           .select('id, student_id, status, lifecycle, start_date, end_date, duration_days, amount_due_rupees, outstanding_rupees, combo_id, is_renewed')
           .in('student_id', ids)
           .neq('status', 'cancelled'),
-        supabase.from('batches').select('id, name').eq('studio_id', studioId).eq('is_active', true).order('name'),
+        supabase.from('batches').select('id, name, age_group').eq('studio_id', studioId).eq('is_active', true).order('name'),
         supabase.from('durations').select('id, label, days').eq('studio_id', studioId).eq('is_active', true).order('days'),
         supabase.from('batch_prices').select('batch_id, duration_id, price_rupees').eq('studio_id', studioId),
       ]);
@@ -212,6 +215,7 @@ export default function FamilyPayment() {
       p_total_rupees: built.total,
       p_lines: built.lines,
       p_reference: reference.trim() || null,
+      p_payer_student_id: paidBy === 'guardian' ? null : paidBy,
     });
     setBusy(false);
     if (error) return setError(error.message);
@@ -225,14 +229,18 @@ export default function FamilyPayment() {
     <ScrollView contentContainerStyle={{ padding: 16, gap: 14, paddingBottom: 40 }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <Stack.Screen options={{ title: 'Family payment' }} />
       <Title>{guardian.full_name}</Title>
-      <Muted>{guardian.phone} · paying for the children below. Tick each child this payment covers.</Muted>
+      <Muted>{guardian.phone} · guardian of the children below. Tick each child this payment covers.</Muted>
 
       {children.length === 0 && <Muted>No current child has this guardian.</Muted>}
       {children.map((kid) => {
         const on = !!included[kid.student_id];
         const kidMemberships = memberships.filter((m) => m.student_id === kid.student_id);
         const owing = kidMemberships.filter((m) => m.outstanding_rupees > 0);
-        const renewable = kidMemberships.filter((m) => canRenew(m) && m.batchIds.length === 1);
+        // Everyone here is under 20, so only Kids and All batches can be renewed or started
+        // (the database agrees).
+        const renewable = kidMemberships.filter(
+          (m) => canRenew(m) && m.batchIds.length === 1 && batches.some((b) => b.id === m.batchIds[0] && batchFitsAge(b, true)),
+        );
         const plan = planOf(kid.student_id);
         const f = planFigures(plan);
         const kindValue = plan.isNew ? 'new' : plan.renewId !== null ? `renew:${plan.renewId}` : 'none';
@@ -298,7 +306,7 @@ export default function FamilyPayment() {
                   />
                   {plan.isNew && (
                     <Choices
-                      options={batches.map((b) => ({ value: b.id, label: b.name }))}
+                      options={batches.filter((b) => batchFitsAge(b, true)).map((b) => ({ value: b.id, label: b.name }))}
                       value={plan.batchId}
                       onChange={(v) => patchPlan(kid.student_id, { batchId: v, durationId: null, paid: null })}
                     />
@@ -346,6 +354,16 @@ export default function FamilyPayment() {
       <Muted>Lines add up to {rupees(runningTotal)}.</Muted>
       <Field label="Amount received (₹)" value={receivedText} onChangeText={setReceived} keyboardType="number-pad" />
       <Choices options={PAYMENT_METHODS} value={method} onChange={setMethod} />
+      <SectionHeader>Paid by</SectionHeader>
+      <Muted>The guardian, or one of the children paying for their brothers or sisters.</Muted>
+      <Choices<'guardian' | number>
+        options={[
+          { value: 'guardian', label: `${guardian.full_name} (guardian)` },
+          ...children.map((c) => ({ value: c.student_id, label: `#${c.student_number} ${c.student_name}` })),
+        ]}
+        value={paidBy}
+        onChange={setPaidBy}
+      />
       <Field label="Reference" value={reference} onChangeText={setReference} placeholder="Optional, e.g. UPI ref" />
       {error && <ErrorText>{error}</ErrorText>}
       <Button label="Record payment" onPress={save} busy={busy} disabled={children.length === 0} />

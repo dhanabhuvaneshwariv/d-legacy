@@ -24,7 +24,7 @@ drop table if exists
   public.payment_transactions, public.student_guardians, public.guardians, public.membership_pauses,
   public.membership_batches, public.memberships, public.trials, public.leads, public.enrollments,
   public.students, public.id_counters, public.student_number_counters, public.combo_prices, public.combo_batches, public.combos,
-  public.batch_prices, public.batch_schedules, public.batches, public.durations, public.instructors,
+  public.batch_prices, public.batch_schedules, public.batches, public.compensation_groups, public.durations, public.instructors,
   public.studio_members, public.studios
 cascade;
 
@@ -48,7 +48,9 @@ begin
         'is_kid', 'check_student_contact', 'tg_student_contact', 'set_student_guardians', 'create_student', 'update_student',
         'assert_payer', 'new_transaction', 'pay_membership', 'create_membership_core', 'take_family_payment',
         'void_transaction', 'log_membership_reminder', 'pause_membership', 'resume_membership', 'check_pause_totals',
-        'tg_pause_totals', 'shift_renewals'])
+        'tg_pause_totals', 'shift_renewals', 'tg_durations_compensation_rule', 'tg_memberships_compensation_rule',
+        'tg_membership_batches_one_per_group', 'compensation_credits', 'compensation_check', 'compensation_candidates',
+        'add_compensation', 'remove_compensation'])
   loop
     execute format('drop function %s', r.sig);
   end loop;

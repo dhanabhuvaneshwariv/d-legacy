@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 
 import { PauseControls } from '@/components/pause-controls';
-import { PayerChoice } from '@/components/payer-choice';
+import { guardianChoices, guardianPayer, PayerChoice, payerArgs, type PayerValue } from '@/components/payer-choice';
 import { PaymentHistory } from '@/components/payment-history';
 import {
   findPhoneMatches,
@@ -16,7 +16,8 @@ import {
 } from '@/components/student-form';
 import { Badge, Button, Card, Choices, ErrorText, Field, Muted, Row, SectionHeader, Spinner, Title } from '@/components/ui';
 import { canRenew, isReplacedByRenewal, isValidIsoDate, membershipStatusInfo, PAYMENT_METHODS, rupees, shortDate, studioToday, WHOLE_NUMBER } from '@/lib/format';
-import { fetchGuardianLinks, guardianLabel, type GuardianLink } from '@/lib/guardians';
+import { fetchGuardianLinks, fetchSiblings, guardianLabel, type GuardianLink, type Sibling } from '@/lib/guardians';
+import { useCan } from '@/lib/permissions';
 import { useStudioId } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 import { useLoad } from '@/lib/use-load';
@@ -70,6 +71,7 @@ type Bundle =
       row: { student_number: number; full_name: string; date_of_birth: string; phone: string | null; email: string | null };
       isKid: boolean;
       guardians: GuardianLink[];
+      siblings: Sibling[];
     };
 
 async function fetchStudentBundle(studentId: number): Promise<Bundle> {
@@ -80,11 +82,13 @@ async function fetchStudentBundle(studentId: number): Promise<Bundle> {
   ]);
   const failed = s.error?.message ?? o.error?.message ?? g.error;
   if (failed) return { ok: false, error: failed };
+  const isKid = (o.data as { is_kid: boolean }).is_kid;
   return {
     ok: true,
     row: s.data as Extract<Bundle, { ok: true }>['row'],
-    isKid: (o.data as { is_kid: boolean }).is_kid,
+    isKid,
     guardians: g.data,
+    siblings: isKid ? await fetchSiblings(studentId, g.data) : [],
   };
 }
 
@@ -92,10 +96,14 @@ export default function EditStudent() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const studentId = Number(id);
   const studioId = useStudioId();
+  const canEdit = useCan('edit_students');
+  const canVoid = useCan('void_payments');
+  const canFamily = useCan('family_payments');
+  const canSell = useCan('sell');
 
   const [heading, setHeading] = useState('Edit student');
   const [values, setValues] = useState<StudentValues | null>(null);
-  const [saved, setSavedState] = useState<{ isKid: boolean; guardians: GuardianLink[] } | null>(null);
+  const [saved, setSavedState] = useState<{ isKid: boolean; guardians: GuardianLink[]; siblings: Sibling[]; name: string } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSaved] = useState(false);
@@ -114,7 +122,7 @@ export default function EditStudent() {
   function apply(b: Bundle, fillForm: boolean) {
     if (!b.ok) return setLoadError(b.error);
     setHeading(`#${b.row.student_number} ${b.row.full_name}`);
-    setSavedState({ isKid: b.isKid, guardians: b.guardians });
+    setSavedState({ isKid: b.isKid, guardians: b.guardians, siblings: b.siblings, name: b.row.full_name });
     if (fillForm) setValues(toValues(b.row, b.guardians));
   }
 
@@ -169,22 +177,28 @@ export default function EditStudent() {
       automaticallyAdjustKeyboardInsets>
       <Stack.Screen options={{ title: heading }} />
 
-      <StudentFields
-        studioId={studioId}
-        studentId={studentId}
-        values={values}
-        onChange={(patch) => {
-          setValues((v) => (v ? { ...v, ...patch } : v));
-          setSharedWith(null);
-          setSaved(false);
-        }}
-      />
-      {sharedWith && <SharedPhoneNotice matches={sharedWith} />}
-      {error && <ErrorText>{error}</ErrorText>}
-      {savedNotice && <Muted>Details saved.</Muted>}
-      <Button label={sharedWith ? 'Save anyway' : 'Save details'} onPress={saveDetails} busy={busy} />
+      {canEdit ? (
+        <>
+          <StudentFields
+            studioId={studioId}
+            studentId={studentId}
+            values={values}
+            onChange={(patch) => {
+              setValues((v) => (v ? { ...v, ...patch } : v));
+              setSharedWith(null);
+              setSaved(false);
+            }}
+          />
+          {sharedWith && <SharedPhoneNotice matches={sharedWith} />}
+          {error && <ErrorText>{error}</ErrorText>}
+          {savedNotice && <Muted>Details saved.</Muted>}
+          <Button label={sharedWith ? 'Save anyway' : 'Save details'} onPress={saveDetails} busy={busy} />
+        </>
+      ) : (
+        <Muted>Your role can&apos;t change a student&apos;s details.</Muted>
+      )}
 
-      {saved.isKid && saved.guardians.length > 0 && (
+      {canFamily && saved.isKid && saved.guardians.length > 0 && (
         <>
           <SectionHeader>Family payment</SectionHeader>
           <Muted>Pay for this child and their brothers or sisters in one transaction.</Muted>
@@ -208,13 +222,15 @@ export default function EditStudent() {
           <MembershipCard key={m.id} studentId={studentId} membership={m} payer={saved} onChanged={refresh} />
         ))}
       </View>
-      <Button
-        label="Add to another batch"
-        variant="plain"
-        onPress={() => router.push({ pathname: '/enroll/[studentId]', params: { studentId: String(studentId) } })}
-      />
+      {canSell && (
+        <Button
+          label="Add to another batch"
+          variant="plain"
+          onPress={() => router.push({ pathname: '/enroll/[studentId]', params: { studentId: String(studentId) } })}
+        />
+      )}
 
-      <PaymentHistory key={historyKey} studentId={studentId} onChanged={memberships.reload} />
+      <PaymentHistory key={historyKey} studentId={studentId} onChanged={memberships.reload} readOnly={!canVoid} />
     </ScrollView>
   );
 }
@@ -227,9 +243,14 @@ function MembershipCard({
 }: {
   studentId: number;
   membership: Membership;
-  payer: { isKid: boolean; guardians: GuardianLink[] };
+  payer: { isKid: boolean; guardians: GuardianLink[]; siblings: Sibling[]; name: string };
   onChanged: () => void;
 }) {
+  const canPause = useCan('pause_memberships');
+  const canStart = useCan('start_dates');
+  const canCancel = useCan('cancel_memberships');
+  const canSell = useCan('sell');
+  const canPay = useCan('balance_payments');
   const [mode, setMode] = useState<'view' | 'start' | 'pay' | 'cancel'>('view');
   const [startDate, setStartDate] = useState(m.start_date ?? studioToday());
   const [reason, setReason] = useState('');
@@ -237,7 +258,7 @@ function MembershipCard({
   const [method, setMethod] = useState<string | null>(null);
   const [reference, setReference] = useState('');
   const [startNow, setStartNow] = useState(false);
-  const [payerId, setPayerId] = useState<number | null>(payer.guardians.length === 1 ? payer.guardians[0].guardian_id : null);
+  const [payerId, setPayerId] = useState<PayerValue | null>(payer.guardians.length === 1 ? guardianPayer(payer.guardians[0].guardian_id) : null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const status = membershipStatusInfo(m);
@@ -291,7 +312,7 @@ function MembershipCard({
     if (amountValue === null || amountValue < 1) return setError('Enter an amount of at least ₹1.');
     if (amountValue > m.outstanding_rupees) return setError(`Amount cannot be more than the ${rupees(m.outstanding_rupees)} due.`);
     if (method === null) return setError('Choose how they paid.');
-    if (payer.isKid && payerId === null) return setError('Choose which guardian paid.');
+    if (payer.isKid && payerId === null) return setError('Choose who paid.');
     if (activateWithPayment && !isValidIsoDate(startDate)) return setError('Enter the start date as YYYY-MM-DD.');
     setBusy(true);
     const { error } = await supabase.rpc('record_payment', {
@@ -300,7 +321,7 @@ function MembershipCard({
       p_method: method,
       p_reference: reference.trim() || null,
       p_activate_start_date: activateWithPayment ? startDate : null,
-      p_payer_guardian_id: payer.isKid ? payerId : null,
+      ...payerArgs(payer.isKid ? payerId : null),
     });
     setBusy(false);
     if (error) return setError(error.message);
@@ -323,7 +344,7 @@ function MembershipCard({
         {m.outstanding_rupees > 0 && <Muted>Due {rupees(m.outstanding_rupees)}</Muted>}
       </Row>
 
-      <PauseControls membership={m} onChanged={onChanged} />
+      {canPause && <PauseControls membership={m} onChanged={onChanged} />}
 
       {mode === 'start' && (
         <View style={{ gap: 10, marginTop: 6 }}>
@@ -339,7 +360,7 @@ function MembershipCard({
         <View style={{ gap: 10, marginTop: 6 }}>
           <Field label={`Amount (₹, up to ${rupees(m.outstanding_rupees)})`} value={amount} onChangeText={setAmount} keyboardType="number-pad" />
           <Choices options={PAYMENT_METHODS} value={method} onChange={setMethod} />
-          {payer.isKid && <PayerChoice guardians={payer.guardians} value={payerId} onChange={setPayerId} />}
+          {payer.isKid && <PayerChoice guardians={guardianChoices(payer.guardians)} siblings={payer.siblings} studentName={payer.name} value={payerId} onChange={setPayerId} />}
           <Field label="Reference" value={reference} onChangeText={setReference} placeholder="Optional, e.g. UPI ref" />
           {pending &&
             (clearsBalance ? (
@@ -381,7 +402,7 @@ function MembershipCard({
           {m.amount_due_rupees > 0 && m.outstanding_rupees === m.amount_due_rupees && (
             <Muted>No payment is counted on this membership. Record a payment, or cancel it.</Muted>
           )}
-          {canRenew(m) && (
+          {canSell && canRenew(m) && (
             <Button
               label="Renew"
               variant="plain"
@@ -390,9 +411,9 @@ function MembershipCard({
               }
             />
           )}
-          {m.outstanding_rupees > 0 && <Button label="Record payment" variant="plain" onPress={() => open('pay')} />}
-          <Button label={pending ? 'Set start date' : 'Change start date'} variant="plain" onPress={() => open('start')} />
-          <Button label="Cancel membership" variant="plain" onPress={() => open('cancel')} />
+          {canPay && m.outstanding_rupees > 0 && <Button label="Record payment" variant="plain" onPress={() => open('pay')} />}
+          {canStart && <Button label={pending ? 'Set start date' : 'Change start date'} variant="plain" onPress={() => open('start')} />}
+          {canCancel && <Button label="Cancel membership" variant="plain" onPress={() => open('cancel')} />}
         </>
       )}
     </Card>

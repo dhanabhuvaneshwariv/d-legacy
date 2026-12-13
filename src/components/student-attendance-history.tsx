@@ -16,7 +16,17 @@ type Day = {
   membership_id: number;
   membership_start: string;
   membership_end: string;
+  // Set on a compensatory class (or open-access visit): listed under the student's own batch, attended elsewhere.
+  compensation_kind: 'credit' | 'open' | null;
+  attended_batch_name: string | null;
 };
+
+const compensationLabel = (d: Day) =>
+  d.compensation_kind === 'open'
+    ? `Came to ${d.attended_batch_name}`
+    : d.attended_batch_name === d.batch_name
+      ? 'Compensatory class'
+      : `Compensatory class · ${d.attended_batch_name}`;
 type BatchHistory = { batchId: number; name: string; days: Day[] };
 
 const STATUS: Record<string, { label: string; tone: Tone }> = {
@@ -77,9 +87,11 @@ function BatchBlock({ history }: { history: BatchHistory }) {
   const styles = useStyles();
   const [shown, setShown] = useState(PAGE);
   const today = studioToday();
-  const thisMonth = history.days.filter((d) => d.class_date.startsWith(today.slice(0, 7)));
-  const current = history.days.find((d) => d.membership_end >= today);
-  const currentDays = current ? history.days.filter((d) => d.membership_id === current.membership_id) : [];
+  // Summaries count the batch's own classes; compensatory classes are listed but not counted.
+  const own = history.days.filter((d) => d.compensation_kind === null);
+  const thisMonth = own.filter((d) => d.class_date.startsWith(today.slice(0, 7)));
+  const current = own.find((d) => d.membership_end >= today);
+  const currentDays = current ? own.filter((d) => d.membership_id === current.membership_id) : [];
 
   return (
     <Card>
@@ -100,9 +112,10 @@ function BatchBlock({ history }: { history: BatchHistory }) {
       {history.days.slice(0, shown).map((d) => {
         const s = STATUS[d.status ?? 'none'];
         return (
-          <Row key={d.class_date}>
+          <Row key={`${d.class_date}-${d.attended_batch_name ?? ''}`}>
             <Muted>
               {dayLabel(d.class_date)} {d.class_date.slice(0, 4)}
+              {d.compensation_kind !== null ? ` · ${compensationLabel(d)}` : ''}
             </Muted>
             <Badge label={s.label} tone={s.tone} />
           </Row>

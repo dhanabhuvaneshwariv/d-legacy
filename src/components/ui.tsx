@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
-import { useState, type ComponentProps, type PropsWithChildren, type ReactNode } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { useRef, useState, type ComponentProps, type ComponentRef, type PropsWithChildren, type ReactNode } from 'react';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View, type TextInputProps } from 'react-native';
 
 import type { Tone } from '@/lib/format';
 import { makeStyles, useAppTheme } from '@/lib/theme';
@@ -178,6 +178,36 @@ export function Choices<T extends string | number>({
   );
 }
 
+// Like Choices, but any number can be on at once.
+export function MultiChoices<T extends string | number>({
+  options,
+  values,
+  onToggle,
+}: {
+  options: { value: T; label: string }[];
+  values: T[];
+  onToggle: (value: T) => void;
+}) {
+  const styles = useStyles();
+  return (
+    <View style={styles.choices}>
+      {options.map((o) => {
+        const on = values.includes(o.value);
+        return (
+          <Pressable
+            key={String(o.value)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: on }}
+            onPress={() => onToggle(o.value)}
+            style={[styles.choice, on && styles.choiceOn]}>
+            <Text style={[styles.choiceText, on && styles.choiceTextOn]}>{o.label}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 export function ErrorText({ children }: PropsWithChildren) {
   return <Text style={useStyles().error}>{children}</Text>;
 }
@@ -188,29 +218,85 @@ export function Select<T extends string | number>({
   options,
   value,
   onChange,
+  compact,
 }: {
   label: string;
   placeholder: string;
   options: { value: T; label: string }[];
   value: T | null;
   onChange: (value: T) => void;
+  // A small dropdown with no label shown, to sit at the end of a row (the label still names it and its sheet).
+  compact?: boolean;
 }) {
   const styles = useStyles();
   const theme = useAppTheme();
   const [open, setOpen] = useState(false);
   const selected = options.find((o) => o.value === value);
+  // Compact: a small menu just under the button (above it when there's no room below), instead of a full sheet.
+  const anchorRef = useRef<ComponentRef<typeof View>>(null);
+  const [menuAt, setMenuAt] = useState<{ top: number; left: number } | null>(null);
+  const { height: windowHeight } = useWindowDimensions();
+
+  function show() {
+    if (!compact) return setOpen(true);
+    anchorRef.current?.measureInWindow((x, y, width, height) => {
+      const menuHeight = options.length * COMPACT_ROW + 10;
+      const below = y + height + 4;
+      setMenuAt({
+        top: below + menuHeight > windowHeight - 8 ? Math.max(8, y - menuHeight - 4) : below,
+        left: Math.max(8, x + width - COMPACT_MENU_WIDTH),
+      });
+      setOpen(true);
+    });
+  }
+
+  function pick(next: T) {
+    setOpen(false);
+    onChange(next);
+  }
+
   return (
-    <View style={styles.field}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+    <View style={compact ? undefined : styles.field}>
+      {!compact && <Text style={styles.fieldLabel}>{label}</Text>}
       <Pressable
+        ref={anchorRef}
         accessibilityRole="button"
         accessibilityLabel={`${label}: ${selected?.label ?? placeholder}`}
         disabled={options.length === 0}
-        onPress={() => setOpen(true)}
-        style={({ pressed }) => [styles.input, styles.select, options.length === 0 && styles.disabled, pressed && styles.pressed]}>
-        <Text style={selected ? styles.selectText : styles.muted}>{selected?.label ?? placeholder}</Text>
-        <Ionicons name="chevron-down" size={18} color={theme.muted} />
+        onPress={show}
+        style={({ pressed }) => [
+          styles.input,
+          styles.select,
+          compact && styles.selectCompact,
+          options.length === 0 && styles.disabled,
+          pressed && styles.pressed,
+        ]}>
+        <Text style={[selected ? styles.selectText : styles.muted, compact && styles.selectCompactText]}>{selected?.label ?? placeholder}</Text>
+        <Ionicons name="chevron-down" size={compact ? 16 : 18} color={theme.muted} />
       </Pressable>
+      {compact ? (
+        <Modal visible={open} transparent animationType="none" statusBarTranslucent onRequestClose={() => setOpen(false)}>
+          <Pressable accessibilityLabel="Close" style={styles.backdropTap} onPress={() => setOpen(false)} />
+          {menuAt && (
+            <View accessibilityLabel={label} style={[styles.menu, { top: menuAt.top, left: menuAt.left }]}>
+              {options.map((o) => {
+                const on = o.value === value;
+                return (
+                  <Pressable
+                    key={String(o.value)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: on }}
+                    onPress={() => pick(o.value)}
+                    style={({ pressed }) => [styles.menuOption, pressed && styles.pressed]}>
+                    <Text style={[styles.menuText, on && styles.optionTextOn]}>{o.label}</Text>
+                    {on && <Ionicons name="checkmark" size={16} color={theme.accent} />}
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </Modal>
+      ) : (
       <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
         <View style={styles.backdrop}>
           <Pressable accessibilityLabel="Close" style={styles.backdropTap} onPress={() => setOpen(false)} />
@@ -238,9 +324,13 @@ export function Select<T extends string | number>({
           </View>
         </View>
       </Modal>
+      )}
     </View>
   );
 }
+
+const COMPACT_ROW = 38;
+const COMPACT_MENU_WIDTH = 140;
 
 const useStyles = makeStyles((t) => ({
   card: {
@@ -315,6 +405,8 @@ const useStyles = makeStyles((t) => ({
   choiceTextOn: { color: t.onPrimary, fontWeight: '600' },
   select: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   selectText: { fontSize: 16, color: t.text, flexShrink: 1 },
+  selectCompact: { width: 140, paddingVertical: 6, paddingHorizontal: 10, gap: 4 },
+  selectCompactText: { fontSize: 14 },
   backdrop: { flex: 1, justifyContent: 'center', padding: 24, backgroundColor: 'rgba(0, 0, 0, 0.5)' },
   backdropTap: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   sheet: {
@@ -337,4 +429,16 @@ const useStyles = makeStyles((t) => ({
   },
   optionText: { fontSize: 16, color: t.text, flexShrink: 1 },
   optionTextOn: { fontWeight: '600', color: t.accent },
+  menu: {
+    position: 'absolute',
+    width: COMPACT_MENU_WIDTH,
+    backgroundColor: t.card,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.border,
+    paddingVertical: 4,
+    boxShadow: '0px 4px 12px rgba(0, 0, 0, 0.35)',
+  },
+  menuOption: { height: COMPACT_ROW, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingHorizontal: 12 },
+  menuText: { fontSize: 14, color: t.text, flexShrink: 1 },
 }));

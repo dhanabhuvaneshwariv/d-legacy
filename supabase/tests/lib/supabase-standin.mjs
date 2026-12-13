@@ -8,7 +8,7 @@ export const MIGRATIONS_DIR = fileURLToPath(new URL('../../migrations/', import.
 // The parts of Supabase the migrations rely on: auth schema, auth.uid(), API roles and their default grants.
 const SUPABASE_STANDIN = `
   create schema auth;
-  create table auth.users (id uuid primary key);
+  create table auth.users (id uuid primary key, email varchar(255), last_sign_in_at timestamptz);
   create function auth.uid() returns uuid language sql stable as $$
     select coalesce(
       nullif(current_setting('request.jwt.claim.sub', true), ''),

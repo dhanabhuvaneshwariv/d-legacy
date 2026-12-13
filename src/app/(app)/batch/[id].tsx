@@ -2,7 +2,10 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
+import { CompensationGroupPicker } from '@/components/compensation-group-picker';
 import { Button, Choices, ErrorText, Field, Muted, SectionHeader, Spinner } from '@/components/ui';
+import { AGE_GROUP_CHOICES, type AgeGroup } from '@/lib/batch-age';
+import { fetchCompensationGroups, type CompensationGroup } from '@/lib/compensation';
 import { useStudioId } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 import { makeStyles } from '@/lib/theme';
@@ -38,32 +41,51 @@ export default function BatchEditor() {
   const [level, setLevel] = useState('');
   const [capacity, setCapacity] = useState('');
   const [active, setActive] = useState(true);
+  const [ageGroup, setAgeGroup] = useState<AgeGroup>('adults');
   const [week, setWeek] = useState<Day[]>(emptyWeek);
   const [durations, setDurations] = useState<Duration[]>([]);
   const [prices, setPrices] = useState<Record<number, string>>({});
+  const [groups, setGroups] = useState<CompensationGroup[]>([]);
+  // 0 means "no group" (Choices needs a value).
+  const [groupId, setGroupId] = useState(0);
 
   useEffect(() => {
     const existing = id === 'new' ? null : Number(id);
     (async () => {
-      const d = await supabase.from('durations').select('id, days, label').eq('studio_id', studioId).eq('is_active', true).order('days');
-      if (d.error) return setError(d.error.message);
+      const [d, g] = await Promise.all([
+        supabase.from('durations').select('id, days, label').eq('studio_id', studioId).eq('is_active', true).order('days'),
+        fetchCompensationGroups(studioId),
+      ]);
+      const loadFailed = d.error ?? g.error;
+      if (loadFailed) return setError(loadFailed.message);
       setDurations(d.data as Duration[]);
+      setGroups(g.data ?? []);
       if (existing === null) return;
 
       const [b, s, p] = await Promise.all([
-        supabase.from('batches').select('name, dance_style, level, capacity, is_active').eq('id', existing).single(),
+        supabase.from('batches').select('name, dance_style, level, capacity, is_active, age_group, compensation_group_id').eq('id', existing).single(),
         supabase.from('batch_schedules').select('day_of_week, start_time, end_time').eq('batch_id', existing),
         supabase.from('batch_prices').select('duration_id, price_rupees').eq('batch_id', existing),
       ]);
       const failed = b.error ?? s.error ?? p.error;
       if (failed) return setError(failed.message);
 
-      const batch = b.data as { name: string; dance_style: string | null; level: string | null; capacity: number | null; is_active: boolean };
+      const batch = b.data as {
+        name: string;
+        dance_style: string | null;
+        level: string | null;
+        capacity: number | null;
+        is_active: boolean;
+        age_group: AgeGroup;
+        compensation_group_id: number | null;
+      };
       setName(batch.name);
       setStyle(batch.dance_style ?? '');
       setLevel(batch.level ?? '');
       setCapacity(batch.capacity ? String(batch.capacity) : '');
       setActive(batch.is_active);
+      setAgeGroup(batch.age_group);
+      setGroupId(batch.compensation_group_id ?? 0);
       const w = emptyWeek();
       for (const row of s.data as { day_of_week: number; start_time: string; end_time: string }[]) {
         w[row.day_of_week - 1] = { on: true, start: row.start_time.slice(0, 5), end: row.end_time.slice(0, 5) };
@@ -106,6 +128,8 @@ export default function BatchEditor() {
         level: level.trim() || null,
         capacity: capacity ? Number(capacity) : null,
         is_active: active,
+        age_group: ageGroup,
+        compensation_group_id: groupId || null,
       };
       let bid = batchId;
       if (bid === null) {
@@ -162,11 +186,13 @@ export default function BatchEditor() {
       <Field label="Dance style" value={style} onChangeText={setStyle} placeholder="Optional" />
       <Field label="Level" value={level} onChangeText={setLevel} placeholder="Optional" />
       <Field label="Capacity" value={capacity} onChangeText={setCapacity} placeholder="Optional" keyboardType="number-pad" />
+      <Muted>Age group</Muted>
+      <Choices options={AGE_GROUP_CHOICES} value={ageGroup} onChange={setAgeGroup} />
       {batchId !== null && (
         <Choices
           options={[
             { value: 'active', label: 'Active' },
-            { value: 'inactive', label: 'Inactive' },
+            { value: 'inactive', label: 'Archived' },
           ]}
           value={active ? 'active' : 'inactive'}
           onChange={(v) => setActive(v === 'active')}
@@ -195,6 +221,15 @@ export default function BatchEditor() {
           </View>
         ) : null,
       )}
+
+      <SectionHeader>Compensation</SectionHeader>
+      <CompensationGroupPicker
+        studioId={studioId}
+        groups={groups}
+        onGroupsChange={setGroups}
+        value={groupId}
+        onChange={setGroupId}
+      />
 
       <SectionHeader>Prices (₹)</SectionHeader>
       <Muted>Set at least one price. Leave a duration empty if this batch isn&apos;t sold for that length.</Muted>

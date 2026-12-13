@@ -30,6 +30,13 @@ export function isValidIsoDate(value: string) {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
+// Whole years from a date of birth to a day (both YYYY-MM-DD), counted like the database's age().
+export function ageOn(dob: string, day: string) {
+  const [y, m, d] = dob.split('-').map(Number);
+  const [dy, dm, dd] = day.split('-').map(Number);
+  return dy - y - (dm < m || (dm === m && dd < d) ? 1 : 0);
+}
+
 // V1 is India-only and IST has no daylight saving, so a fixed +05:30 offset matches the studio's "today".
 export function studioToday() {
   return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -89,23 +96,40 @@ export function shortDate(isoDate: string | null) {
   return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-export type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info';
+// green, red, gold and grey are only for the student lifecycle tags; other badges use the rest.
+export type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info' | 'green' | 'red' | 'gold' | 'grey';
 
+// Student and membership tags. A student's status is the most urgent membership tag (see student_overview);
+// "new" is shown as an extra tag alongside it.
 const STATUS: Record<string, { label: string; tone: Tone }> = {
-  active: { label: 'Active', tone: 'good' },
-  recently_renewed: { label: 'Recently renewed', tone: 'good' },
-  expiring_soon: { label: 'Expiring soon', tone: 'warn' },
-  expires_today: { label: 'Expires today', tone: 'warn' },
-  recently_expired: { label: 'Recently expired', tone: 'bad' },
-  expired: { label: 'Expired', tone: 'bad' },
-  inactive: { label: 'Inactive', tone: 'bad' },
-  awaiting_activation: { label: 'Awaiting activation', tone: 'info' },
-  upcoming: { label: 'Upcoming', tone: 'info' },
-  paused: { label: 'Paused', tone: 'info' },
+  new: { label: 'New', tone: 'green' },
+  active: { label: 'Active', tone: 'green' },
+  recently_renewed: { label: 'Recently Renewed', tone: 'green' },
+  expiring_soon: { label: 'Expiring soon', tone: 'gold' },
+  expires_today: { label: 'Expiring today', tone: 'red' },
+  recently_expired: { label: 'Expired', tone: 'red' },
+  expired: { label: 'Expired', tone: 'red' },
+  awaiting_activation: { label: 'Awaiting activation', tone: 'grey' },
+  upcoming: { label: 'Upcoming', tone: 'grey' },
+  paused: { label: 'Paused', tone: 'grey' },
+  archived: { label: 'Archived', tone: 'grey' },
+  no_active_membership: { label: 'No Active Membership', tone: 'grey' },
   cancelled: { label: 'Cancelled', tone: 'neutral' },
-  archived: { label: 'Archived', tone: 'neutral' },
-  new: { label: 'New', tone: 'neutral' },
 };
+
+// How a student came to be archived (students.archive_reason). Automatic ones read "<time> after <event>", fixed
+// wording that stays true however long ago it happened (same pattern as ARCHIVED_HOW in trials.ts).
+const ARCHIVE_REASON: Record<string, string> = {
+  manual: 'manual',
+  expired: 'automatic: 3 months after membership expired',
+  unpaid: 'automatic: 3 months after a part-paid membership was bought, still unpaid',
+  no_membership: 'automatic: 1 month after joining or last cancellation, with no active membership',
+};
+
+export function archivedNote(archivedAt: string | null, reason: string | null) {
+  if (!archivedAt) return null;
+  return `Archived ${shortDate(studioDateOf(archivedAt))} (${(reason && ARCHIVE_REASON[reason]) ?? 'manual'})`;
+}
 
 export function statusInfo(status: string) {
   return STATUS[status] ?? { label: status, tone: 'neutral' as Tone };
@@ -116,9 +140,11 @@ export function isReplacedByRenewal(m: { is_renewed: boolean; outstanding_rupees
   return m.is_renewed && m.outstanding_rupees === 0;
 }
 
-// A renewal that started within the last week reads "Recently renewed" while it is otherwise just active.
+// A renewal bought in the last week reads "Recently Renewed" whether it has started yet or not (running, upcoming,
+// part-paid or paused). Only "Expiring today" and "Expiring soon" outrank it, the same order as a student's tag.
 export function membershipStatusInfo(m: { status: string; recently_renewed: boolean }) {
-  return statusInfo(m.recently_renewed && m.status === 'active' ? 'recently_renewed' : m.status);
+  const outranks = m.status === 'expires_today' || m.status === 'expiring_soon';
+  return statusInfo(m.recently_renewed && !outranks ? 'recently_renewed' : m.status);
 }
 
 const RENEWABLE = ['active', 'expiring_soon', 'expires_today', 'recently_expired', 'expired'];

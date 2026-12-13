@@ -61,6 +61,11 @@ const light: AppTheme = {
     bad: { bg: palette.steel, fg: palette.white, border: palette.steel },
     info: { bg: palette.silverLight, fg: palette.black, border: palette.silverMid },
     neutral: { bg: 'transparent', fg: palette.steel, border: palette.silverMid },
+    // Student lifecycle tags: a deep emerald and a brick red that sit with the black, silver and gold.
+    green: { bg: '#2F6B4A', fg: palette.white, border: '#2F6B4A' },
+    red: { bg: '#9E2B25', fg: palette.white, border: '#9E2B25' },
+    gold: { bg: palette.gold, fg: palette.black, border: palette.gold },
+    grey: { bg: palette.silverLight, fg: palette.black, border: palette.silverMid },
   },
 };
 
@@ -82,6 +87,10 @@ const dark: AppTheme = {
     bad: { bg: palette.steel, fg: palette.white, border: palette.steel },
     info: { bg: palette.silverMid, fg: palette.black, border: palette.silverMid },
     neutral: { bg: 'transparent', fg: palette.silverMid, border: palette.steel },
+    green: { bg: '#2F7A52', fg: palette.white, border: '#2F7A52' },
+    red: { bg: '#B3362E', fg: palette.white, border: '#B3362E' },
+    gold: { bg: palette.gold, fg: palette.black, border: palette.gold },
+    grey: { bg: palette.steel, fg: palette.silverLight, border: palette.silverMid },
   },
 };
 

@@ -5,10 +5,11 @@ import { FlatList, Linking, View } from 'react-native';
 import { TrialCard } from '@/components/trial-card';
 import { Badge, Button, Card, Choices, ErrorText, Fab, FAB_CLEARANCE, Field, IconButton, Muted, Row, StateMessage, Title } from '@/components/ui';
 import { confirmAction } from '@/lib/confirm';
-import { dayLabel, rupees, shortDate, statusInfo, studioToday } from '@/lib/format';
+import { archivedNote, dayLabel, rupees, shortDate, statusInfo, studioToday } from '@/lib/format';
+import { useCan, useCanAny } from '@/lib/permissions';
 import { useStudio, useStudioId } from '@/lib/studio';
 import { fetchAll, supabase } from '@/lib/supabase';
-import { reminderMessage, reminderOptions, TRIAL_COLUMNS, whatsappUrl, type TrialRow, type TrialStage } from '@/lib/trials';
+import { isArchivedStage, reminderMessage, reminderOptions, TRIAL_COLUMNS, whatsappUrl, type TrialRow, type TrialStage } from '@/lib/trials';
 import { useLoad } from '@/lib/use-load';
 
 type StudentRow = {
@@ -24,6 +25,10 @@ type StudentRow = {
   status: string;
   outstanding_rupees: number;
   latest_end_date: string | null;
+  is_new: boolean;
+  has_current_membership: boolean;
+  archived_at: string | null;
+  archive_reason: string | null;
 };
 
 const fetchStudents = (studioId: number) =>
@@ -31,7 +36,7 @@ const fetchStudents = (studioId: number) =>
     supabase
       .from('student_overview')
       .select(
-        'id, student_number, full_name, phone, is_kid, guardian1_name, guardian1_phone, guardian2_name, guardian2_phone, status, outstanding_rupees, latest_end_date',
+        'id, student_number, full_name, phone, is_kid, guardian1_name, guardian1_phone, guardian2_name, guardian2_phone, status, outstanding_rupees, latest_end_date, is_new, has_current_membership, archived_at, archive_reason',
       )
       .eq('studio_id', studioId)
       .order('student_number')
@@ -69,8 +74,17 @@ async function fetchTrials(studioId: number) {
   };
 }
 
-// Most urgent first: follow-ups that end soonest, then upcoming trials, then people with no trial booked.
-const STAGE_ORDER: Record<TrialStage, number> = { follow_up: 0, booked: 1, no_trial: 2, not_converted: 3 };
+// Most urgent first: follow-ups that end soonest (no-shows first), then upcoming trials, then cancelled ones.
+const STAGE_ORDER: Record<TrialStage, number> = {
+  no_show: 0,
+  follow_up: 1,
+  booked: 2,
+  cancelled: 3,
+  no_trial: 4,
+  not_converted: 5,
+  archived_no_show: 6,
+  archived_cancelled: 7,
+};
 const byUrgency = (a: TrialRow, b: TrialRow) =>
   STAGE_ORDER[a.stage] - STAGE_ORDER[b.stage] ||
   (a.follow_up_ends_on ?? '').localeCompare(b.follow_up_ends_on ?? '') ||
@@ -78,6 +92,12 @@ const byUrgency = (a: TrialRow, b: TrialRow) =>
 
 export default function Students() {
   const studioId = useStudioId();
+  const canArchive = useCan('archive_students');
+  const canRegister = useCan('register');
+  const canTrials = useCan('trials');
+  const canTrialReminders = useCan('trial_reminders');
+  // The student edit screen has something for them to do.
+  const canOpenStudent = useCanAny('edit_students', 'sell', 'balance_payments', 'family_payments', 'pause_memberships', 'start_dates', 'cancel_memberships', 'void_payments');
   const { studio } = useStudio();
   const students = useLoad(fetchStudents, studioId);
   const trials = useLoad(fetchTrials, studioId);
@@ -98,13 +118,18 @@ export default function Students() {
     );
     if (!ok) return;
     setActionError(null);
-    const { error } = await supabase.from('students').update({ archived_at: new Date().toISOString() }).eq('id', s.id);
+    const { error } = await supabase.rpc('set_student_archived', { p_student_id: s.id, p_archived: true });
     if (error) return setActionError(error.message);
     void students.reload();
   }
 
-  // The database reopens enrolment for any running, upcoming or unpaid membership.
+  // With a running, upcoming, paused or part-paid membership they come straight back (the database reopens their
+  // enrolment). Otherwise restoring means choosing a membership and recording its payment first.
   async function restore(s: StudentRow) {
+    if (!s.has_current_membership) {
+      router.push({ pathname: '/enroll/[studentId]', params: { studentId: String(s.id), restore: '1' } });
+      return;
+    }
     const ok = await confirmAction(
       `Restore #${s.student_number} ${s.full_name}?`,
       'They will appear in student lists, attendance and counts again.',
@@ -112,7 +137,7 @@ export default function Students() {
     );
     if (!ok) return;
     setActionError(null);
-    const { error } = await supabase.from('students').update({ archived_at: null }).eq('id', s.id);
+    const { error } = await supabase.rpc('set_student_archived', { p_student_id: s.id, p_archived: false });
     if (error) return setActionError(error.message);
     void students.reload();
   }
@@ -135,6 +160,7 @@ export default function Students() {
   function startReminder(t: TrialRow) {
     setActionError(null);
     const options = reminderOptions(t);
+    if (options.length === 0) return setActionError('There is no phone number to remind.');
     if (options.length === 1) remind(t, options[0]);
     else setChoosing(t);
   }
@@ -167,7 +193,7 @@ export default function Students() {
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
     const studentRows = (students.data ?? []).filter((s) => (s.status === 'archived') === (mode === 'archived'));
-    const trialRows = (trials.data ?? []).filter((t) => (t.stage === 'not_converted') === (mode === 'archived'));
+    const trialRows = (trials.data ?? []).filter((t) => isArchivedStage(t.stage) === (mode === 'archived'));
     const matchStudent = (s: StudentRow) =>
       !q ||
       s.full_name.toLowerCase().includes(q) ||
@@ -178,7 +204,7 @@ export default function Students() {
     const matchTrial = (t: TrialRow) =>
       !q ||
       t.full_name.toLowerCase().includes(q) ||
-      t.phone.includes(q) ||
+      !!t.phone?.includes(q) ||
       [t.guardian_phone, t.guardian2_phone].some((p) => !!p?.includes(q));
 
     const studentItems = studentRows.filter(matchStudent).map((row): Item => ({ kind: 'student', row }));
@@ -254,53 +280,62 @@ export default function Students() {
                 trial={t}
                 lastReminder={t.lastReminder}
                 today={today}
-                onBook={() => router.push({ pathname: '/trial/new', params: { leadId: String(t.lead_id) } })}
-                onCancel={() => cancelTrial(t)}
-                onConvert={() => router.push({ pathname: '/student/new', params: { leadId: String(t.lead_id) } })}
-                onRemind={() => startReminder(t)}
+                onBook={canTrials ? () => router.push({ pathname: '/trial/new', params: { leadId: String(t.lead_id) } }) : undefined}
+                onCancel={canTrials ? () => cancelTrial(t) : undefined}
+                onConvert={canRegister ? () => router.push({ pathname: '/student/new', params: { leadId: String(t.lead_id) } }) : undefined}
+                onRemind={canTrialReminders ? () => startReminder(t) : undefined}
               />
             );
           }
           const s = item.row;
           const status = statusInfo(s.status);
+          const newTag = statusInfo('new');
           return (
             <Card>
               <Row>
                 <Title>#{s.student_number} {s.full_name}</Title>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <Badge label={status.label} tone={status.tone} />
                   <IconButton
                     icon="eye-outline"
                     label={`View ${s.full_name}`}
                     onPress={() => router.push({ pathname: '/student-view/[id]', params: { id: String(s.id) } })}
                   />
                   {archived ? (
-                    <IconButton icon="arrow-undo-outline" label={`Restore ${s.full_name}`} onPress={() => restore(s)} />
+                    canArchive && <IconButton icon="arrow-undo-outline" label={`Restore ${s.full_name}`} onPress={() => restore(s)} />
                   ) : (
                     <>
-                      <IconButton
-                        icon="create-outline"
-                        label={`Edit ${s.full_name}`}
-                        onPress={() => router.push({ pathname: '/student/[id]', params: { id: String(s.id) } })}
-                      />
-                      <IconButton icon="trash-outline" label={`Remove ${s.full_name}`} onPress={() => remove(s)} />
+                      {canOpenStudent && (
+                        <IconButton
+                          icon="create-outline"
+                          label={`Edit ${s.full_name}`}
+                          onPress={() => router.push({ pathname: '/student/[id]', params: { id: String(s.id) } })}
+                        />
+                      )}
+                      {canArchive && <IconButton icon="trash-outline" label={`Remove ${s.full_name}`} onPress={() => remove(s)} />}
                     </>
                   )}
                 </View>
               </Row>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {s.is_new && <Badge label={newTag.label} tone={newTag.tone} />}
+                <Badge label={status.label} tone={status.tone} />
+              </View>
               <Muted>{s.is_kid ? `Guardian ${s.guardian1_name} · ${s.guardian1_phone}` : s.phone}</Muted>
               <Row>
                 <Muted>Ends {shortDate(s.latest_end_date)}</Muted>
                 {s.outstanding_rupees > 0 && <Muted>Due {rupees(s.outstanding_rupees)}</Muted>}
               </Row>
+              {archived && <Muted>{archivedNote(s.archived_at, s.archive_reason)}</Muted>}
             </Card>
           );
         }}
       />
-      <Fab
-        label={mode === 'trials' ? 'Book trial' : 'Add student'}
-        onPress={() => router.push(mode === 'trials' ? '/trial/new' : '/student/new')}
-      />
+      {(mode === 'trials' ? canTrials : canRegister) && (
+        <Fab
+          label={mode === 'trials' ? 'Book trial' : 'Add student'}
+          onPress={() => router.push(mode === 'trials' ? '/trial/new' : '/student/new')}
+        />
+      )}
     </View>
   );
 }

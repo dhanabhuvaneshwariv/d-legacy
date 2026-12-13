@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { Field, Muted, SectionHeader } from '@/components/ui';
-import { isValidIsoDate, normalizePhone, PHONE, studioToday } from '@/lib/format';
+import { ageOn, isValidIsoDate, normalizePhone, PHONE, studioToday } from '@/lib/format';
 import { isKidDob, lookupGuardian, validateGuardians, type GuardianInput, type GuardianLink } from '@/lib/guardians';
 import { supabase } from '@/lib/supabase';
 
@@ -39,21 +39,25 @@ export function toValues(
   return { name: row.full_name, dob: row.date_of_birth, phone: row.phone ?? '', email: row.email ?? '', guardians: [at(1), at(2)] };
 }
 
-export function validateStudent(v: StudentValues): { error: string } | { row: StudentRow } {
-  if (!v.name.trim()) return { error: 'Enter the student’s name.' };
+// `who` only changes the wording, e.g. 'trial member' when booking a trial.
+export function validateStudent(v: StudentValues, who = 'student'): { error: string } | { row: StudentRow } {
+  if (!v.name.trim()) return { error: `Enter the ${who}’s name.` };
   if (!isValidIsoDate(v.dob)) return { error: 'Enter date of birth as YYYY-MM-DD, e.g. 2015-06-21.' };
   if (v.dob > studioToday()) return { error: 'Date of birth cannot be in the future.' };
 
   const base = { full_name: v.name.trim(), date_of_birth: v.dob, email: v.email.trim() || null };
+  // Under 20: guardians are required and their own phone is an optional extra.
   if (isKidDob(v.dob)) {
     const result = validateGuardians(v.guardians);
     if ('error' in result) return result;
-    return { row: { ...base, phone: null, guardians: result.guardians } };
+    const ownPhone = normalizePhone(v.phone);
+    if (ownPhone && !PHONE.test(ownPhone)) return { error: 'Their own phone: enter 10 digits, or +country code and number.' };
+    return { row: { ...base, phone: ownPhone, guardians: result.guardians } };
   }
 
   const phone = normalizePhone(v.phone);
-  if (!phone) return { error: 'Enter the student’s phone.' };
-  if (!PHONE.test(phone)) return { error: 'Student phone: enter 10 digits, or +country code and number.' };
+  if (!phone) return { error: `Enter the ${who}’s phone.` };
+  if (!PHONE.test(phone)) return { error: `${who[0].toUpperCase()}${who.slice(1)} phone: enter 10 digits, or +country code and number.` };
   return { row: { ...base, phone, guardians: null } };
 }
 
@@ -70,8 +74,8 @@ export async function findPhoneMatches(studioId: number, phone: string | null, e
 export function SharedPhoneNotice({ matches }: { matches: PhoneMatch[] }) {
   return (
     <Muted>
-      This phone is already used by {matches.map((m) => `#${m.student_number} ${m.full_name}`).join(', ')}. If that is right, tap Save
-      again to continue.
+      This phone is already used by {matches.map((m) => `#${m.student_number} ${m.full_name}`).join(', ')}. If that is right, tap the
+      button again to continue.
     </Muted>
   );
 }
@@ -124,6 +128,7 @@ function GuardianFields({
   );
 }
 
+// Someone under 20 gets guardians plus their own phone as an optional extra; 20 and over gets their own phone.
 export function StudentFields({
   values,
   onChange,
@@ -136,6 +141,7 @@ export function StudentFields({
   studentId?: number | null;
 }) {
   const kid = isKidDob(values.dob);
+  const today = studioToday();
 
   function setGuardian(i: 0 | 1, patch: Partial<GuardianValues>) {
     const next: [GuardianValues, GuardianValues] = [values.guardians[0], values.guardians[1]];
@@ -149,6 +155,12 @@ export function StudentFields({
       <Field label="Date of birth" value={values.dob} onChangeText={(dob) => onChange({ dob })} placeholder="YYYY-MM-DD" />
 
       {kid === null && <Muted>Enter the date of birth to choose the contact details needed.</Muted>}
+      {kid !== null && values.dob <= today && (
+        <Muted>
+          Age {ageOn(values.dob, today)}
+          {kid ? ' · guardian details needed' : ''}
+        </Muted>
+      )}
 
       {kid === true && (
         <>
@@ -156,6 +168,13 @@ export function StudentFields({
           <Muted>A child needs at least one guardian, up to two. They are used for payments and renewal reminders.</Muted>
           <GuardianFields index={0} value={values.guardians[0]} onChange={(p) => setGuardian(0, p)} studioId={studioId} studentId={studentId} />
           <GuardianFields index={1} value={values.guardians[1]} onChange={(p) => setGuardian(1, p)} studioId={studioId} studentId={studentId} />
+          <Field
+            label="Their own phone (optional)"
+            value={values.phone}
+            onChangeText={(phone) => onChange({ phone })}
+            placeholder="10 digits"
+            keyboardType="phone-pad"
+          />
         </>
       )}
 

@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { deviceStorage } from './device-storage';
 import { createLogger } from './log';
@@ -49,10 +49,22 @@ export const supabase = createClient(url, key, {
     storage: deviceStorage,
     autoRefreshToken: true,
     persistSession: true,
-    detectSessionInUrl: false,
+    // Google sign-in uses PKCE. On web, Google returns to the page with ?code=…, which the client exchanges itself;
+    // on phones the code comes back from the browser sheet instead (see google-sign-in.ts).
+    flowType: 'pkce',
+    detectSessionInUrl: Platform.OS === 'web',
   },
   global: { fetch: loggingFetch },
 });
+
+// A short-lived client that keeps nothing: accepting an invite verifies the code and sets the password on it, so the
+// app's own session (and the switch to the signed-in screens) only starts once the password is in place.
+export function createTemporaryClient() {
+  return createClient(url!, key!, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: loggingFetch },
+  });
+}
 
 AppState.addEventListener('change', (state) => {
   log.debug('App state:', state);

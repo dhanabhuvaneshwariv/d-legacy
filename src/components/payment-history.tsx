@@ -19,12 +19,21 @@ type Line = {
   void_reason: string | null;
   payer_name: string | null;
   payer_phone: string | null;
+  payer_student_number: number | null;
+  payer_student_name: string | null;
 };
 
 type Group = { key: string; transactionId: number | null; lines: Line[] };
 
 const COLUMNS =
-  'payment_id, transaction_id, student_id, student_name, amount_rupees, paid_on, method, reference, voided_at, void_reason, payer_name, payer_phone';
+  'payment_id, transaction_id, student_id, student_name, amount_rupees, paid_on, method, reference, voided_at, void_reason, payer_name, payer_phone, payer_student_number, payer_student_name';
+
+// A guardian, a brother or sister, or (with neither named) the student themselves.
+function paidBy(l: Line) {
+  if (l.payer_name) return `${l.payer_name} (${l.payer_phone})`;
+  if (l.payer_student_name) return `#${l.payer_student_number} ${l.payer_student_name}`;
+  return l.student_name;
+}
 
 // This student's payments, plus the other lines of any family payment they were part of.
 async function fetchGroups(studentId: number) {
@@ -97,7 +106,7 @@ export function PaymentHistory({ studentId, onChanged, readOnly = false }: { stu
               </Row>
               <Muted>
                 {shortDate(first.paid_on)} · {method}
-                {first.payer_name ? ` · paid by ${first.payer_name} (${first.payer_phone})` : ''}
+                {` · paid by ${paidBy(first)}`}
               </Muted>
               {first.reference && <Muted>Ref {first.reference}</Muted>}
               {g.lines.map((l) => (

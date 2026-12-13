@@ -1,0 +1,56 @@
+1. Bug: adding a compensatory class makes a class look marked when it isn't.
+
+add_compensation creates the day's class session, with no instructor (20261030000000_custom_roles.sql:266).
+Today decides "Attendance taken" purely from that session existing (initial_schema.sql:788), and so does "Classes not marked" (20261016000000_pause_memberships.sql:460).
+So if someone adds a compensatory student and forgets to save the regular list, Today says the class is done. The regular absences are never recorded, so those students earn no credits. The instructor isn't credited with the class, so per-session pay misses it.
+A role with "compensation" but not "attendance" can only do this.
+Removing the only compensatory student also leaves the empty session behind, still showing "taken".
+2. Gap: the database doesn't enforce the attendance screen's limits for compensation. Only the app limits it to active batches, days the batch meets, and the last 7 days. With staff logins the database is the real boundary, so these should be checked there too. mark_attendance has the same gaps.
+
+3. Decision: no capacity check. Compensatory students can take a batch past its capacity, with no warning.
+
+4. Gap: groups can't be managed in the app.
+
+You can create and choose a group, but not rename it, delete it, switch it between credits and open access, or see which batches are in it.
+A duration's compensation rule can only be changed in SQL.
+5. Gap: credits are hard to find.
+
+They appear only on each student's page.
+There's no list of "students with credits expiring this week".
+Reminder messages don't mention them.
+Role-based login
+6. Privacy leak (most important): every staff member can read everyone's pay through the audit log.
+
+audit_log is readable by every member of the studio.
+Pay-rate and salary-payment changes are audited with their amounts (20261026000000_instructors.sql:66, 20261028000000_instructor_payments.sql:64).
+So a role without "See every instructor's pay" can still read all pay through the API. The app itself never reads this table.
+7. Gap: two permissions don't work without "See every instructor's pay".
+
+Manage instructors: the editor can't read the rates, so it shows the instructor as having no pay. Entering one then silently replaces their real pay (instructor/[id].tsx:40).
+Instructor salary payments: the app hides these buttons entirely without pay visibility, but the database allows the action.
+The fix is to make both require it, the same way "Register" requires "Sell".
+8. Gap: the app never shows who did what.
+
+The database records who took each payment, voided it or marked attendance, but no screen shows it.
+So you can't see which staff member collected cash.
+Staff also have no name, only an email.
+9. Gap: no "Forgot password" or "Change password" for anyone. Staff depend on you for a new code. If an owner forgets their password, it has to be reset in the Supabase dashboard.
+
+10. Low risk: invites aren't email-verified.
+
+Re-inviting an existing staff member hands you a password-reset code for their account. You could set their password and act as them.
+Nothing checks that the invited person owns the email.
+11. Low, interface only: screens behind hidden buttons don't check permissions themselves.
+
+Opening one by a link or URL shows a form whose save is refused.
+Related cases:
+A role with Archive but not Sell sees a Restore button that ends in a refused payment.
+Staff see "Tap + to add one" with no + button.
+12. Gap: staff can't view a batch. The only batch page is the owner's editor, so its schedule, prices, age group and compensation group aren't visible to staff anywhere.
+
+13. Gap: pending invites are awkward to renew. There's no "new code" button on someone's row, and nothing shows that their code has expired.
+
+14. Decision: owners are managed only in SQL. Owners can only be added or removed there. An owner who also teaches can't be linked to an instructor profile, so their name isn't pre-selected on attendance.
+
+15. Decision to confirm: read access is all or nothing. Every role sees all payments, revenue, and guardians' phone numbers. That's what you chose earlier; worth confirming now that it's live.
+

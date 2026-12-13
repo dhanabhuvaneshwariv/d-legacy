@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { isValidIsoDate, normalizePhone, PHONE, studioToday } from '@/lib/format';
+import { ageOn, isValidIsoDate, normalizePhone, PHONE, studioToday } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 
 export type GuardianInput = { name: string; phone: string };
@@ -19,11 +19,13 @@ export type GuardianLink = {
 
 const LINK_COLUMNS = 'student_id, student_number, student_name, student_archived, is_kid, slot, guardian_id, guardian_name, guardian_phone';
 
-// The database decides who is a child (under 18); this mirrors it so the form can show the right fields while typing.
+// Must match private.is_kid in the database: anyone under this age has guardians instead of their own phone.
+export const GUARDIAN_AGE = 20;
+
+// The database decides who needs guardians; this mirrors it so the form can show the right fields while typing.
 export function isKidDob(dob: string): boolean | null {
   if (!isValidIsoDate(dob)) return null;
-  const [y, m, d] = dob.split('-');
-  return studioToday() < `${Number(y) + 18}-${m}-${d}`;
+  return ageOn(dob, studioToday()) < GUARDIAN_AGE;
 }
 
 export async function fetchGuardianLinks(studentId: number) {
@@ -58,17 +60,35 @@ export async function fetchChildrenOfGuardian(guardianId: number) {
   return { data: (data ?? []) as GuardianLink[], error: error?.message ?? null };
 }
 
-// A child's payment names which guardian paid; an adult pays for themselves. The database enforces both.
-export function usePayer(studentId: number) {
-  const [payer, setPayer] = useState<{ isKid: boolean; guardians: GuardianLink[] } | null>(null);
+export type Sibling = Pick<GuardianLink, 'student_id' | 'student_number' | 'student_name'>;
+
+// Brothers and sisters: other current children under 20 who share one of this child's guardians.
+export async function fetchSiblings(studentId: number, guardians: Pick<GuardianLink, 'guardian_id'>[]) {
+  const lists = await Promise.all(guardians.map((g) => fetchChildrenOfGuardian(g.guardian_id)));
+  const siblings = new Map<number, Sibling>();
+  for (const c of lists.flatMap((l) => l.data)) {
+    if (c.student_id !== studentId) siblings.set(c.student_id, { student_id: c.student_id, student_number: c.student_number, student_name: c.student_name });
+  }
+  return [...siblings.values()].sort((a, b) => a.student_number - b.student_number);
+}
+
+// A child's payment is made by one of their guardians, by a brother or sister, or by the child; an adult pays for
+// themselves. The database enforces all of it.
+// A null student (a registration not saved yet) has no saved payer details.
+export function usePayer(studentId: number | null) {
+  const [payer, setPayer] = useState<{ isKid: boolean; guardians: GuardianLink[]; siblings: Sibling[] } | null>(null);
   useEffect(() => {
+    if (studentId === null) return;
     let live = true;
     (async () => {
       const [s, g] = await Promise.all([
         supabase.from('student_overview').select('is_kid').eq('id', studentId).single(),
         fetchGuardianLinks(studentId),
       ]);
-      if (live && !s.error) setPayer({ isKid: (s.data as { is_kid: boolean }).is_kid, guardians: g.data });
+      if (s.error) return;
+      const isKid = (s.data as { is_kid: boolean }).is_kid;
+      const siblings = isKid ? await fetchSiblings(studentId, g.data) : [];
+      if (live) setPayer({ isKid, guardians: g.data, siblings });
     })();
     return () => {
       live = false;

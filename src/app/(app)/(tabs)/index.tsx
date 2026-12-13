@@ -50,6 +50,34 @@ const fetchTrialCounts = (studioId: number) =>
       error: r.error,
     }));
 
+// Students who came to today's classes from other batches (compensatory classes and open-access visits), per batch.
+const fetchCompensationCounts = (studioId: number) =>
+  supabase
+    .from('attendance_history')
+    .select('batch_id')
+    .eq('studio_id', studioId)
+    .eq('session_date', studioToday())
+    .eq('is_compensation', true)
+    .then((r) => ({
+      data: r.data ? countBy((r.data as { batch_id: number }[]).map((a) => a.batch_id)) : null,
+      error: r.error,
+    }));
+
+// Who took each of today's classes (set when attendance is saved).
+const fetchTodaysInstructors = (studioId: number) =>
+  supabase
+    .from('class_sessions')
+    .select('batch_id, instructors(full_name)')
+    .eq('studio_id', studioId)
+    .eq('session_date', studioToday())
+    .not('instructor_id', 'is', null)
+    .then((r) => ({
+      data: r.data
+        ? new Map((r.data as unknown as { batch_id: number; instructors: { full_name: string } | null }[]).map((s) => [s.batch_id, s.instructors?.full_name ?? '']))
+        : null,
+      error: r.error,
+    }));
+
 function countBy(ids: number[]) {
   const counts = new Map<number, number>();
   for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -68,6 +96,8 @@ export default function Today() {
   const memberships = useLoad(fetchMemberships, studioId);
   const unmarked = useLoad(fetchUnmarked, studioId);
   const trialCounts = useLoad(fetchTrialCounts, studioId);
+  const compensationCounts = useLoad(fetchCompensationCounts, studioId);
+  const instructorsToday = useLoad(fetchTodaysInstructors, studioId);
   const [themeChoice, setThemeChoice] = useThemeChoice();
 
   const attention = useMemo(() => {
@@ -92,6 +122,8 @@ export default function Today() {
         void memberships.reload();
         void unmarked.reload();
         void trialCounts.reload();
+        void compensationCounts.reload();
+        void instructorsToday.reload();
       }}
       contentContainerStyle={{ paddingBottom: 24 }}
       ListHeaderComponent={
@@ -134,7 +166,13 @@ export default function Today() {
               <Badge label={item.attendance_taken ? 'Attendance taken' : 'Not taken'} tone={item.attendance_taken ? 'good' : 'warn'} />
             </Row>
             <Muted>{clockTime(item.start_time)} – {clockTime(item.end_time)}</Muted>
+            <Muted>
+              {instructorsToday.data?.get(item.batch_id) ? `Instructor: ${instructorsToday.data.get(item.batch_id)}` : 'No instructor yet'}
+            </Muted>
             <Muted>Trial students today: {trialCounts.data?.get(item.batch_id) ?? 0}</Muted>
+            {!!compensationCounts.data?.get(item.batch_id) && (
+              <Muted>From other batches today: {compensationCounts.data.get(item.batch_id)}</Muted>
+            )}
           </Card>
         </Pressable>
       )}

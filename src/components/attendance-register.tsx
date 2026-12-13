@@ -20,15 +20,22 @@ type Entry = {
   student_number: number | null;
   is_trial: boolean;
   status: Status;
+  is_compensation: boolean;
+  compensation_kind: 'credit' | 'open' | null;
+  compensation_from: string | null;
 };
-type RegisterRow = { key: string; name: string; label: string; isTrial: boolean; cells: Map<string, Status> };
+// note: shown under the name, e.g. "Trial" or "Compensatory class" (only when every entry in the row is one).
+type RegisterRow = { key: string; name: string; label: string; isTrial: boolean; note: string | null; cells: Map<string, Status> };
 type Register = { dates: string[]; rows: RegisterRow[] };
+
+const entryNote = (e: Entry) =>
+  e.is_trial ? 'Trial' : !e.is_compensation ? null : e.compensation_kind === 'open' ? `From ${e.compensation_from}` : 'Compensatory class';
 
 function fetchEntries(batchId: number, month: string) {
   return fetchAll<Entry>((from, to) =>
     supabase
       .from('attendance_history')
-      .select('session_date, student_id, trial_id, full_name, student_number, is_trial, status')
+      .select('session_date, student_id, trial_id, full_name, student_number, is_trial, status, is_compensation, compensation_kind, compensation_from')
       .eq('batch_id', batchId)
       .gte('session_date', `${month}-01`)
       .lt('session_date', `${nextMonth(month)}-01`)
@@ -39,6 +46,21 @@ function fetchEntries(batchId: number, month: string) {
   );
 }
 
+// Who took each class of the batch that month.
+async function fetchTakenBy(batchId: number, month: string) {
+  const { data, error } = await supabase
+    .from('class_sessions')
+    .select('session_date, instructors(full_name)')
+    .eq('batch_id', batchId)
+    .gte('session_date', `${month}-01`)
+    .lt('session_date', `${nextMonth(month)}-01`)
+    .not('instructor_id', 'is', null)
+    .order('session_date');
+  if (error) return { data: null, error };
+  const rows = data as unknown as { session_date: string; instructors: { full_name: string } | null }[];
+  return { data: rows.map((r) => ({ date: r.session_date, name: r.instructors?.full_name ?? '' })), error: null };
+}
+
 function buildRegister(entries: Entry[]): Register {
   const rows = new Map<string, RegisterRow>();
   for (const e of entries) {
@@ -46,8 +68,10 @@ function buildRegister(entries: Entry[]): Register {
     let row = rows.get(key);
     if (!row) {
       const label = e.is_trial ? e.full_name : `#${e.student_number} ${e.full_name}`;
-      row = { key, name: e.full_name, label, isTrial: e.is_trial, cells: new Map() };
+      row = { key, name: e.full_name, label, isTrial: e.is_trial, note: entryNote(e), cells: new Map() };
       rows.set(key, row);
+    } else if (row.note !== entryNote(e)) {
+      row.note = null;
     }
     row.cells.set(e.session_date, e.status);
   }
@@ -66,6 +90,7 @@ export function AttendanceRegister() {
   const [batchId, setBatchId] = useState<number | null>(null);
   const [month, setMonth] = useState(months[0]);
   const [register, setRegister] = useState<Register | null>(null);
+  const [takenBy, setTakenBy] = useState<{ date: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useFocusEffect(
@@ -92,10 +117,12 @@ export function AttendanceRegister() {
     useCallback(() => {
       if (batchId === null) return;
       let live = true;
-      fetchEntries(batchId, month).then(({ data, error }) => {
+      Promise.all([fetchEntries(batchId, month), fetchTakenBy(batchId, month)]).then(([entries, taken]) => {
         if (!live) return;
-        if (error) return setError(error.message);
-        setRegister(buildRegister(data));
+        const failed = entries.error ?? taken.error;
+        if (failed) return setError(failed.message);
+        setRegister(buildRegister(entries.data ?? []));
+        setTakenBy(taken.data ?? []);
       });
       return () => {
         live = false;
@@ -122,7 +149,7 @@ export function AttendanceRegister() {
       <Select
         label="Batch"
         placeholder="Choose a batch"
-        options={batches.map((b) => ({ value: b.id, label: b.is_active ? b.name : `${b.name} (inactive)` }))}
+        options={batches.map((b) => ({ value: b.id, label: b.is_active ? b.name : `${b.name} (archived)` }))}
         value={batchId}
         onChange={pickBatch}
       />
@@ -145,6 +172,9 @@ export function AttendanceRegister() {
             = absent, – = no active membership that day.
           </Muted>
           <Grid register={register} />
+          {takenBy.length > 0 && (
+            <Muted>Taken by: {takenBy.map((t) => `${weekdayShort(t.date)} ${Number(t.date.slice(8))} – ${t.name}`).join(' · ')}</Muted>
+          )}
         </>
       )}
     </ScrollView>
@@ -164,7 +194,11 @@ function Grid({ register }: { register: Register }) {
             <Text style={styles.name} numberOfLines={1}>
               {r.label}
             </Text>
-            {r.isTrial && <Text style={styles.trial}>Trial</Text>}
+            {r.note && (
+              <Text style={styles.trial} numberOfLines={1}>
+                {r.note}
+              </Text>
+            )}
           </View>
         ))}
       </View>

@@ -2,8 +2,11 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import { FlatList, View } from 'react-native';
 
+import { InstructorsSection } from '@/components/instructors-section';
+import { StaffSection } from '@/components/staff-section';
 import { Badge, Card, Choices, ErrorText, Fab, FAB_CLEARANCE, IconButton, Muted, Row, StateMessage, Title } from '@/components/ui';
 import { confirmAction } from '@/lib/confirm';
+import { useCan } from '@/lib/permissions';
 import { useStudioId } from '@/lib/studio';
 import { supabase } from '@/lib/supabase';
 import { useLoad } from '@/lib/use-load';
@@ -28,20 +31,45 @@ const fetchBatches = (studioId: number) =>
     .order('name')
     .then((r) => ({ data: r.data as BatchRow[] | null, error: r.error }));
 
-export default function Batches() {
+// The Manage tab: batches, instructors and (for owners) Team: roles and staff logins.
+export default function Manage() {
+  const [section, setSection] = useState<'batches' | 'instructors' | 'staff'>('batches');
+  const canManageStaff = useCan('manage_staff');
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
+        <Choices
+          options={[
+            { value: 'batches', label: 'Batches' },
+            { value: 'instructors', label: 'Instructors' },
+            ...(canManageStaff ? [{ value: 'staff' as const, label: 'Team' }] : []),
+          ]}
+          value={section}
+          onChange={setSection}
+        />
+      </View>
+      {section === 'batches' && <BatchList />}
+      {section === 'instructors' && <InstructorsSection />}
+      {section === 'staff' && canManageStaff && <StaffSection />}
+    </View>
+  );
+}
+
+function BatchList() {
   const studioId = useStudioId();
+  const canManage = useCan('manage_batches');
   const { data, error, isLoading, reload } = useLoad(fetchBatches, studioId);
-  const [showInactive, setShowInactive] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Batches are deactivated, not deleted, so memberships and attendance history stay intact.
+  // Batches are archived, not deleted, so memberships and attendance history stay intact.
   async function setActive(b: BatchRow, active: boolean) {
     const ok = await confirmAction(
-      active ? `Restore ${b.name}?` : `Deactivate ${b.name}?`,
+      active ? `Restore ${b.name}?` : `Archive ${b.name}?`,
       active
         ? 'It will be offered again for enrolment, renewal and attendance.'
         : 'It will no longer be offered for enrolment, renewal or attendance. Existing memberships and history are kept. You can restore it later.',
-      active ? 'Restore' : 'Deactivate',
+      active ? 'Restore' : 'Archive',
     );
     if (!ok) return;
     setActionError(null);
@@ -53,7 +81,7 @@ export default function Batches() {
   return (
     <View style={{ flex: 1 }}>
       <FlatList
-        data={(data ?? []).filter((b) => b.is_active !== showInactive)}
+        data={(data ?? []).filter((b) => b.is_active !== showArchived)}
         keyExtractor={(b) => String(b.id)}
         refreshing={isLoading}
         onRefresh={reload}
@@ -63,10 +91,10 @@ export default function Batches() {
             <Choices
               options={[
                 { value: 'current', label: 'Current' },
-                { value: 'inactive', label: 'Inactive' },
+                { value: 'archived', label: 'Archived' },
               ]}
-              value={showInactive ? 'inactive' : 'current'}
-              onChange={(v) => setShowInactive(v === 'inactive')}
+              value={showArchived ? 'archived' : 'current'}
+              onChange={(v) => setShowArchived(v === 'archived')}
             />
             {actionError && <ErrorText>{actionError}</ErrorText>}
           </View>
@@ -75,7 +103,7 @@ export default function Batches() {
           <StateMessage
             isLoading={isLoading}
             error={error}
-            empty={showInactive ? 'No inactive batches.' : 'No batches yet. Tap + to add one.'}
+            empty={showArchived ? 'No archived batches.' : 'No batches yet. Tap + to add one.'}
           />
         }
         renderItem={({ item }) => (
@@ -84,19 +112,23 @@ export default function Batches() {
               <Title>{item.name}</Title>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 {!item.is_active ? (
-                  <Badge label="Inactive" tone="neutral" />
+                  <Badge label="Archived" tone="neutral" />
                 ) : item.is_full ? (
                   <Badge label="Full" tone="warn" />
                 ) : null}
-                <IconButton
-                  icon="create-outline"
-                  label={`Edit ${item.name}`}
-                  onPress={() => router.push({ pathname: '/batch/[id]', params: { id: String(item.id) } })}
-                />
-                {item.is_active ? (
-                  <IconButton icon="trash-outline" label={`Deactivate ${item.name}`} onPress={() => setActive(item, false)} />
-                ) : (
-                  <IconButton icon="arrow-undo-outline" label={`Restore ${item.name}`} onPress={() => setActive(item, true)} />
+                {canManage && (
+                  <>
+                    <IconButton
+                      icon="create-outline"
+                      label={`Edit ${item.name}`}
+                      onPress={() => router.push({ pathname: '/batch/[id]', params: { id: String(item.id) } })}
+                    />
+                    {item.is_active ? (
+                      <IconButton icon="archive-outline" label={`Archive ${item.name}`} onPress={() => setActive(item, false)} />
+                    ) : (
+                      <IconButton icon="arrow-undo-outline" label={`Restore ${item.name}`} onPress={() => setActive(item, true)} />
+                    )}
+                  </>
                 )}
               </View>
             </Row>
@@ -107,7 +139,7 @@ export default function Batches() {
           </Card>
         )}
       />
-      <Fab label="New batch" onPress={() => router.push({ pathname: '/batch/[id]', params: { id: 'new' } })} />
+      {canManage && <Fab label="New batch" onPress={() => router.push({ pathname: '/batch/[id]', params: { id: 'new' } })} />}
     </View>
   );
 }

@@ -53,7 +53,7 @@ export default function TabsLayout() {
         options={{ title: 'Attendance', headerTitle: 'Mark Attendance', tabBarIcon: icon('checkmark-done-outline') }}
       />
       <Tabs.Screen name="students" options={{ title: 'Students', tabBarIcon: icon('people-outline') }} />
-      <Tabs.Screen name="batches" options={{ title: 'Batches', tabBarIcon: icon('calendar-outline') }} />
+      <Tabs.Screen name="batches" options={{ title: 'Manage', tabBarIcon: icon('briefcase-outline') }} />
       <Tabs.Screen name="memberships" options={{ title: 'Memberships', tabBarIcon: icon('card-outline') }} />
     </Tabs>
   );

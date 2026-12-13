@@ -51,6 +51,9 @@ function StudioGate() {
       <Stack.Screen name="enroll/[studentId]" options={{ title: 'Enrol' }} />
       <Stack.Screen name="family-payment" options={{ title: 'Family payment' }} />
       <Stack.Screen name="student-attendance/[studentId]" options={{ title: 'Attendance history' }} />
+      <Stack.Screen name="instructor/[id]" options={{ title: 'Instructor' }} />
+      <Stack.Screen name="instructor-view/[id]" options={{ title: 'Instructor' }} />
+      <Stack.Screen name="instructor-payment" options={{ title: 'Record payment' }} />
     </Stack>
   );
 }

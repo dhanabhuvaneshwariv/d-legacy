@@ -3,8 +3,9 @@ import { useMemo, useState } from 'react';
 import { FlatList, Linking, Platform, View } from 'react-native';
 
 import { PauseControls } from '@/components/pause-controls';
-import { Badge, Button, Card, Choices, ErrorText, Muted, Row, StateMessage, Title } from '@/components/ui';
+import { Badge, Button, Card, Choices, ErrorText, Field, Muted, Row, StateMessage, Title } from '@/components/ui';
 import { canRenew, isReplacedByRenewal, membershipStatusInfo, rupees, shortDate, studioDateOf } from '@/lib/format';
+import { useCan } from '@/lib/permissions';
 import { useStudioId } from '@/lib/studio';
 import { fetchAll, supabase } from '@/lib/supabase';
 import { whatsappUrl } from '@/lib/trials';
@@ -95,15 +96,39 @@ async function fetchMemberships(studioId: number) {
   };
 }
 
-const FILTERS: { label: string; match: (m: Item) => boolean }[] = [
-  { label: 'All', match: () => true },
-  { label: 'Expiring', match: (m) => !m.is_renewed && (m.status === 'expiring_soon' || m.status === 'expires_today') },
-  { label: 'Expired', match: (m) => !m.is_renewed && (m.status === 'recently_expired' || m.status === 'expired') },
-  { label: 'Awaiting', match: (m) => m.status === 'awaiting_activation' },
-  { label: 'Recently renewed', match: (m) => m.recently_renewed },
-  { label: 'Paused', match: (m) => m.status === 'paused' },
-  { label: 'Balance due', match: (m) => m.outstanding_rupees > 0 },
+// `phrase` finishes the count line under the filters, e.g. "5 memberships expiring soon".
+const FILTERS: { label: string; phrase: string; match: (m: Item) => boolean }[] = [
+  { label: 'All', phrase: '', match: () => true },
+  { label: 'Expiring', phrase: 'expiring soon', match: (m) => !m.is_renewed && (m.status === 'expiring_soon' || m.status === 'expires_today') },
+  { label: 'Expired', phrase: 'expired', match: (m) => !m.is_renewed && (m.status === 'recently_expired' || m.status === 'expired') },
+  { label: 'Awaiting', phrase: 'awaiting activation', match: (m) => m.status === 'awaiting_activation' },
+  { label: 'Recently renewed', phrase: 'recently renewed', match: (m) => m.recently_renewed },
+  { label: 'Paused', phrase: 'paused', match: (m) => m.status === 'paused' },
+  { label: 'Balance due', phrase: 'with a balance due', match: (m) => m.outstanding_rupees > 0 },
 ];
+
+function countLine(count: number, filterIndex: number, query: string, outstanding: number) {
+  const f = FILTERS[filterIndex];
+  const words = [String(count), count === 1 ? 'membership' : 'memberships', f.phrase].filter(Boolean).join(' ');
+  const search = query.trim() ? ` matching “${query.trim()}”` : '';
+  const total = f.label === 'Balance due' && count > 0 ? ` · ${rupees(outstanding)} due in total` : '';
+  return `${words}${search}${total}`;
+}
+
+// Same fields as the Students tab search: name, number, phone, and guardian names and phones.
+function matchesSearch(item: Item, query: string) {
+  const q = query.trim().toLowerCase();
+  const s = item.student;
+  if (!q) return true;
+  if (!s) return false;
+  return (
+    s.full_name.toLowerCase().includes(q) ||
+    String(s.student_number) === q.replace(/^#/, '') ||
+    !!s.phone?.includes(q) ||
+    [s.guardian1_phone, s.guardian2_phone].some((p) => !!p?.includes(q)) ||
+    [s.guardian1_name, s.guardian2_name].some((n) => !!n?.toLowerCase().includes(q))
+  );
+}
 
 // A child's reminder goes to one of their guardians; an adult's to their own phone.
 function contactsOf(item: Item): Contact[] {
@@ -127,14 +152,22 @@ function reminderText(item: Item, to: Contact) {
 
 export default function Memberships() {
   const studioId = useStudioId();
+  const canPause = useCan('pause_memberships');
+  const canRemindRole = useCan('membership_reminders');
+  const canSell = useCan('sell');
   const { data, error, isLoading, reload } = useLoad(fetchMemberships, studioId);
   const [filter, setFilter] = useState(0);
+  const [query, setQuery] = useState('');
   const [choosing, setChoosing] = useState<Item | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [logging, setLogging] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const visible = useMemo(() => (data ?? []).filter((m) => !isReplacedByRenewal(m) && FILTERS[filter].match(m)), [data, filter]);
+  // Counts follow the search, so each chip says how many of the matching memberships it would show.
+  const searched = useMemo(() => (data ?? []).filter((m) => !isReplacedByRenewal(m) && matchesSearch(m, query)), [data, query]);
+  const counts = useMemo(() => FILTERS.map((f) => searched.filter(f.match).length), [searched]);
+  const visible = useMemo(() => searched.filter(FILTERS[filter].match), [searched, filter]);
+  const outstanding = visible.reduce((sum, m) => sum + m.outstanding_rupees, 0);
 
   // The link must open straight from the tap (browsers block pop-ups opened after an await).
   function remind(item: Item, to: Contact) {
@@ -177,10 +210,18 @@ export default function Memberships() {
       keyExtractor={(m) => String(m.id)}
       refreshing={isLoading}
       onRefresh={reload}
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ paddingBottom: 24 }}
       ListHeaderComponent={
         <View style={{ padding: 16, gap: 10 }}>
-          <Choices options={FILTERS.map((f, i) => ({ value: i, label: f.label }))} value={filter} onChange={setFilter} />
+          {/* Counts appear once the list has loaded, so a chip never shows a misleading 0 while loading. */}
+          <Choices
+            options={FILTERS.map((f, i) => ({ value: i, label: data ? `${f.label} · ${counts[i]}` : f.label }))}
+            value={filter}
+            onChange={setFilter}
+          />
+          <Field label="Search" placeholder="Name, number or phone" value={query} onChangeText={setQuery} autoCorrect={false} />
+          {data && <Title>{countLine(visible.length, filter, query, outstanding)}</Title>}
           {choosing && (
             <Card>
               <Title>Remind who?</Title>
@@ -201,7 +242,7 @@ export default function Memberships() {
           {actionError && <ErrorText>{actionError}</ErrorText>}
         </View>
       }
-      ListEmptyComponent={<StateMessage isLoading={isLoading} error={error} empty="No memberships here." />}
+      ListEmptyComponent={<StateMessage isLoading={isLoading} error={error} empty={query.trim() ? 'Nobody matches.' : 'No memberships here.'} />}
       renderItem={({ item }) => {
         const status = membershipStatusInfo(item);
         return (
@@ -220,11 +261,11 @@ export default function Memberships() {
               <Muted>Fee {rupees(item.amount_due_rupees)}</Muted>
               {item.outstanding_rupees > 0 && <Muted>Due {rupees(item.outstanding_rupees)}</Muted>}
             </Row>
-            <PauseControls membership={item} onChanged={reload} />
+            {canPause && <PauseControls membership={item} onChanged={reload} />}
             {item.is_renewed && <Muted>Renewed.</Muted>}
             {item.lastReminder && <Muted>Last reminder sent {shortDate(studioDateOf(item.lastReminder))}.</Muted>}
-            {canRemind(item) && <Button label="Remind" variant="plain" onPress={() => startReminder(item)} />}
-            {canRenew(item) && (
+            {canRemindRole && canRemind(item) && <Button label="Remind" variant="plain" onPress={() => startReminder(item)} />}
+            {canSell && canRenew(item) && (
               <Button
                 label="Renew"
                 variant="plain"

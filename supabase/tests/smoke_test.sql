@@ -42,8 +42,8 @@ do $$
 declare
   v_studio bigint := current_setting('smoke.studio')::bigint;
   v_today  date := private.studio_today(current_setting('smoke.studio')::bigint);
-  v_d30 bigint; v_d90 bigint; v_batch bigint; v_batch2 bigint; v_combo bigint;
-  v_stu bigint; v_kid bigint; v_m bigint; v_m2 bigint; v_mk bigint; v_pay bigint; v_gp bigint;
+  v_d30 bigint; v_d90 bigint; v_batch bigint; v_batch2 bigint; v_combo bigint; v_instr bigint;
+  v_stu bigint; v_stu2 bigint; v_kid bigint; v_m bigint; v_m2 bigint; v_mk bigint; v_pay bigint; v_gp bigint;
   v_lead bigint; v_trial bigint; v_conv bigint; v_s bigint;
   v_r jsonb; v_n integer; v_case record;
 begin
@@ -55,6 +55,8 @@ begin
 
   insert into public.batches (studio_id, name, capacity) values (v_studio, 'Smoke Bollywood', 1) returning id into v_batch;
   insert into public.batches (studio_id, name) values (v_studio, 'Smoke HipHop') returning id into v_batch2;
+  insert into public.instructors (studio_id, full_name, phone, date_of_birth, joined_on)
+    values (v_studio, 'Smoke Instructor', '+919900000098', '1990-01-01', current_date) returning id into v_instr;
   insert into public.batch_schedules (studio_id, batch_id, day_of_week, start_time, end_time)
     values (v_studio, v_batch, extract(isodow from v_today)::int, '18:00', '19:00');
   insert into public.batch_prices (studio_id, batch_id, duration_id, price_rupees) values
@@ -77,6 +79,9 @@ begin
   assert found, 'SMOKE FAIL: first student in a new studio is not number 1';
   perform 1 from public.students where id = v_kid and student_number = 2;
   assert found, 'SMOKE FAIL: student numbers are not consecutive';
+  -- The child stays out of the adult batches below (a batch is for one age group), so a second adult takes the combo.
+  insert into public.students (studio_id, full_name, phone, date_of_birth)
+    values (v_studio, 'Smoke Adult Two', '+919900000004', '1992-01-01') returning id into v_stu2;
 
   -- Student validation
   begin
@@ -118,19 +123,19 @@ begin
   end;
 
   -- Partial combo payment, awaiting activation, then fully paid and activated
-  v_mk := public.create_membership(p_student_id => v_kid, p_duration_id => v_d30, p_payment_rupees => 1000,
-            p_payment_method => 'cash', p_combo_id => v_combo, p_activate => false, p_payer_guardian_id => v_gp);
+  v_mk := public.create_membership(p_student_id => v_stu2, p_duration_id => v_d30, p_payment_rupees => 1000,
+            p_payment_method => 'cash', p_combo_id => v_combo, p_activate => false);
   perform 1 from public.membership_overview where id = v_mk and status = 'awaiting_activation' and outstanding_rupees = 3000;
   assert found, 'SMOKE FAIL: partial combo membership has wrong values';
   select count(*) into v_n from public.membership_batches where membership_id = v_mk;
   assert v_n = 2, 'SMOKE FAIL: combo should cover 2 batches';
   begin
-    perform public.record_payment(v_mk, 3001, 'upi', p_payer_guardian_id => v_gp);
+    perform public.record_payment(v_mk, 3001, 'upi');
     raise exception 'SMOKE FAIL: overpayment was allowed';
   exception when others then
     if sqlerrm like 'SMOKE FAIL%' or sqlerrm not like '%exceeds the outstanding%' then raise exception 'SMOKE FAIL: overpayment rule: %', sqlerrm; end if;
   end;
-  v_r := public.record_payment(v_mk, 3000, 'card', p_payer_guardian_id => v_gp);
+  v_r := public.record_payment(v_mk, 3000, 'card');
   assert (v_r ->> 'outstanding_rupees')::int = 0 and (v_r ->> 'needs_activation')::boolean,
     'SMOKE FAIL: clearing the balance should ask for activation';
   perform public.activate_membership(v_mk, v_today);
@@ -169,14 +174,14 @@ begin
   end loop;
 
   -- Trial + attendance roster + marking
-  v_trial := public.book_trial(v_batch, v_today, 'Smoke Lead', '+919900000099', p_source => 'walk-in');
+  v_trial := public.book_trial(v_batch, v_today, 'Smoke Lead', date '1995-01-01', '+919900000099', p_source => 'walk-in');
   select lead_id into v_lead from public.trials where id = v_trial;
   select count(*) into v_n from public.attendance_roster(v_batch, v_today);
   assert v_n = 3, format('SMOKE FAIL: roster should have 2 students + 1 trial, got %s', v_n);
   perform public.mark_attendance(v_batch, v_today, jsonb_build_array(
     jsonb_build_object('student_id', v_stu, 'status', 'present'),
-    jsonb_build_object('student_id', v_kid, 'status', 'absent'),
-    jsonb_build_object('trial_id', v_trial, 'status', 'present')));
+    jsonb_build_object('student_id', v_stu2, 'status', 'absent'),
+    jsonb_build_object('trial_id', v_trial, 'status', 'present')), v_instr);
   select count(*) into v_n from public.attendance_roster(v_batch, v_today) where attendance_status is not null;
   assert v_n = 3, 'SMOKE FAIL: attendance not saved for all 3';
   perform 1 from public.leads where id = v_lead and status = 'trial_attended';
@@ -193,8 +198,8 @@ begin
   assert found, 'SMOKE FAIL: lead not marked converted';
 
   -- Archiving ends enrolments
-  update public.students set archived_at = now() where id = v_kid;
-  perform 1 from public.enrollments where student_id = v_kid and ended_on is null;
+  update public.students set archived_at = now() where id = v_stu2;
+  perform 1 from public.enrollments where student_id = v_stu2 and ended_on is null;
   assert not found, 'SMOKE FAIL: archived student still has open enrolments';
 
   -- Reminder log (only through the function, for a membership that is due)
